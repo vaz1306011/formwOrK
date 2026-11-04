@@ -26,7 +26,7 @@ async def fill_form(
             continue
 
         for q, answer in q_map[i]:
-            logger.info("開始填寫題目 %d: %s", q.index + 1, answer[:60])
+            logger.info("開始填寫題目 %d: %s", q.number, answer[:60])
 
             filled = False
             if q.question_type == "radio":
@@ -45,8 +45,8 @@ async def fill_form(
                 filled = await _fill_text(block, q.question_type, answer)
 
             if not filled:
-                logger.warning("題目 %d 無法填入答案: %s", q.index + 1, answer[:60])
-                unfilled.append((q.index + 1, q.text.strip()))
+                logger.warning("題目 %d 無法填入答案: %s", q.number, answer[:60])
+                unfilled.append((q.number, q.text.strip()))
 
     return unfilled
 

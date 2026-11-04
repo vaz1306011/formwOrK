@@ -28,7 +28,7 @@ def solve_questions(
                 answers.append(q.auto_answer)
                 logger.info(
                     "題目 %d: %s... → %s (自動填入)",
-                    q.index + 1,
+                    q.number,
                     q.text[:40],
                     q.auto_answer,
                 )
@@ -36,7 +36,7 @@ def solve_questions(
             answer = _solve(client, q, models)
             answers.append(answer)
             logger.info(
-                "題目 %d: %s... → %s\n----------", q.index + 1, q.text[:40], answer[:60]
+                "題目 %d: %s... → %s\n----------", q.number, q.text[:40], answer[:60]
             )
     except KeyboardInterrupt:
         logger.warning("使用者中斷，停止作答")

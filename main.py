@@ -45,6 +45,7 @@ async def run(
         page = await context.new_page()
         page_num = 1
         total_questions = 0
+        number_offset = 0
         all_unfilled: list[tuple[int, str]] = []
 
         while True:
@@ -68,9 +69,10 @@ async def run(
             answers = solve_questions(questions, gemini_key, pro=pro)
             page_unfilled = await fill_form(page, questions, answers)
             all_unfilled.extend(
-                (total_questions + idx, text) for idx, text in page_unfilled
+                (number_offset + idx, text) for idx, text in page_unfilled
             )
             total_questions += len(questions)
+            number_offset += max(q.number for q in questions)
 
             next_btn = await page.query_selector('div[role="button"] span')
             found_next = False

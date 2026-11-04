@@ -21,6 +21,7 @@ class Question:
     auto_answer: str | None = None
     context: str | None = None
     grid_row: int | None = None  # row index within a grid (matrix) question
+    number: int = 0  # 1-based question order on the page (grid rows share one)
 
 
 async def parse_form(page: Page, url: str | None) -> list[Question]:
@@ -32,6 +33,7 @@ async def parse_form(page: Page, url: str | None) -> list[Question]:
     questions: list[Question] = []
     current_context: str | None = None
     current_context_image: str | None = None
+    question_number = 0
 
     for i, block in enumerate(question_blocks):
         heading = await block.query_selector('[role="heading"]')
@@ -58,6 +60,7 @@ async def parse_form(page: Page, url: str | None) -> list[Question]:
             # multiple-choice grid: each radiogroup is one row
             if not image_base64 and current_context_image:
                 image_base64 = current_context_image
+            question_number += 1
             for row_idx, rg in enumerate(radiogroups):
                 row_label = await rg.get_attribute("aria-label")
                 row_radios = await rg.query_selector_all('[role="radio"]')
@@ -75,6 +78,7 @@ async def parse_form(page: Page, url: str | None) -> list[Question]:
                         image_base64=image_base64,
                         context=current_context,
                         grid_row=row_idx,
+                        number=question_number,
                     )
                 )
             continue
@@ -84,6 +88,7 @@ async def parse_form(page: Page, url: str | None) -> list[Question]:
             # checkbox grid: each group is one row
             if not image_base64 and current_context_image:
                 image_base64 = current_context_image
+            question_number += 1
             for row_idx, g in enumerate(checkbox_groups):
                 row_label = await g.get_attribute("aria-label")
                 row_checkboxes = await g.query_selector_all('[role="checkbox"]')
@@ -101,6 +106,7 @@ async def parse_form(page: Page, url: str | None) -> list[Question]:
                         image_base64=image_base64,
                         context=current_context,
                         grid_row=row_idx,
+                        number=question_number,
                     )
                 )
             continue
@@ -140,6 +146,7 @@ async def parse_form(page: Page, url: str | None) -> list[Question]:
         if not image_base64 and current_context_image:
             image_base64 = current_context_image
 
+        question_number += 1
         questions.append(
             Question(
                 index=i,
@@ -148,6 +155,7 @@ async def parse_form(page: Page, url: str | None) -> list[Question]:
                 options=options,
                 image_base64=image_base64,
                 context=current_context,
+                number=question_number,
             )
         )
 
