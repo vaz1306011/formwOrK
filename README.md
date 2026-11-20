@@ -35,6 +35,13 @@ GEMINI_API_KEY=your-gemini-api-key
 - Get a Gemini API key from [Google AI Studio](https://aistudio.google.com/apikey).
 - The free tier has a daily request limit (~20). For many questions, upgrade to a paid plan in AI Studio.
 
+### Using a Claude subscription instead of Gemini
+
+Install and log in to [Claude Code](https://claude.com/claude-code), then either set `AI_BACKEND=claude` in `.env` or pass `--backend claude`. No API key is needed: each question is answered by calling the local `claude -p` (images are sent as base64, all tools disabled).
+
+- Default model is `sonnet` (`opus` with `--pro`); override with `CLAUDE_MODEL`.
+- Each question spawns one CLI call, so it is slower than the Gemini API and counts against your subscription usage limits.
+
 ## Usage
 
 ```bash

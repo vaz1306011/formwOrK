@@ -1,6 +1,10 @@
 from __future__ import annotations
 
+import json
 import logging
+import shutil
+import subprocess
+import tempfile
 import time
 
 from google import genai
@@ -14,12 +18,27 @@ MODELS_DEFAULT = ["gemini-3.5-flash-lite", "gemini-3.8-flash"]
 MODELS_PRO = ["gemini-3.1-pro-preview", "gemini-3.8-flash"]
 
 
+CLAUDE_MODEL_DEFAULT = "sonnet"
+CLAUDE_MODEL_PRO = "opus"
+CLAUDE_TIMEOUT = 180
+CLAUDE_SYSTEM_PROMPT = "あなたはクイズの解答者です。指示された形式で解答のみを出力してください。"
+
+
 def solve_questions(
-    questions: list[Question], gemini_key: str, *, pro: bool = False
+    questions: list[Question],
+    gemini_key: str | None = None,
+    *,
+    pro: bool = False,
+    backend: str = "gemini",
+    claude_model: str | None = None,
 ) -> list[str]:
-    client = genai.Client(api_key=gemini_key)
-    models = MODELS_PRO if pro else MODELS_DEFAULT
-    logger.info("使用模型: %s", models[0])
+    if backend == "claude":
+        client = None
+        models = [claude_model or (CLAUDE_MODEL_PRO if pro else CLAUDE_MODEL_DEFAULT)]
+    else:
+        client = genai.Client(api_key=gemini_key)
+        models = MODELS_PRO if pro else MODELS_DEFAULT
+    logger.info("使用後端: %s, 模型: %s", backend, models[0])
     answers: list[str] = []
 
     try:
@@ -33,7 +52,10 @@ def solve_questions(
                     q.auto_answer,
                 )
                 continue
-            answer = _solve(client, q, models)
+            if backend == "claude":
+                answer = _solve_claude(q, models[0])
+            else:
+                answer = _solve(client, q, models)
             answers.append(answer)
             logger.info(
                 "題目 %d: %s... → %s\n----------", q.number, q.text[:40], answer[:60]
@@ -81,6 +103,91 @@ def _solve(client: genai.Client, q: Question, models: list[str]) -> str:
             except Exception as e:
                 logger.error("%s 失敗: %s", model, e)
                 break
+    return "（無法作答）"
+
+
+def _solve_claude(q: Question, model: str) -> str:
+    """透過本機 Claude Code CLI（使用訂閱登入）作答，圖片以 base64 直接送入。"""
+    exe = shutil.which("claude")
+    if not exe:
+        logger.error("找不到 claude 指令，請先安裝並登入 Claude Code")
+        return "（無法作答）"
+
+    content: list[dict] = [{"type": "text", "text": _build_prompt(q)}]
+    if q.image_base64:
+        content.append(
+            {
+                "type": "image",
+                "source": {
+                    "type": "base64",
+                    "media_type": "image/png",
+                    "data": q.image_base64,
+                },
+            }
+        )
+    payload = json.dumps(
+        {"type": "user", "message": {"role": "user", "content": content}},
+        ensure_ascii=False,
+    )
+    cmd = [
+        exe,
+        "-p",
+        "--input-format", "stream-json",
+        "--output-format", "stream-json",
+        "--verbose",
+        "--model", model,
+        "--tools", "",
+        "--system-prompt", CLAUDE_SYSTEM_PROMPT,
+        "--setting-sources", "",
+        "--disable-slash-commands",
+        "--no-session-persistence",
+    ]
+
+    for attempt in range(3):
+        try:
+            proc = subprocess.run(
+                cmd,
+                input=payload,
+                capture_output=True,
+                text=True,
+                encoding="utf-8",
+                timeout=CLAUDE_TIMEOUT,
+                cwd=tempfile.gettempdir(),
+            )
+        except subprocess.TimeoutExpired:
+            logger.error("claude 逾時 (%d 秒)", CLAUDE_TIMEOUT)
+            continue
+        except KeyboardInterrupt:
+            raise
+        except Exception as e:
+            logger.error("claude 執行失敗: %s", e)
+            break
+
+        if proc.returncode != 0:
+            err = (proc.stderr or proc.stdout).strip()[:300]
+            logger.error("claude 失敗 (code %d): %s", proc.returncode, err)
+            if "limit" in err.lower() and attempt < 2:
+                wait = 60 * (attempt + 1)
+                logger.warning("可能達到用量上限，等待 %d 秒後重試...", wait)
+                time.sleep(wait)
+                continue
+            break
+        result: dict = {}
+        for line in proc.stdout.splitlines():
+            try:
+                event = json.loads(line)
+            except json.JSONDecodeError:
+                continue
+            if isinstance(event, dict) and event.get("type") == "result":
+                result = event
+        if not result:
+            logger.error("claude 輸出找不到結果: %s", proc.stdout[:200])
+            break
+        text = (result.get("result") or "").strip()
+        if result.get("is_error") or not text:
+            logger.error("claude 回傳空白或錯誤內容: %s", str(result)[:200])
+            break
+        return text
     return "（無法作答）"
 
 

@@ -33,9 +33,11 @@ async def run(
     form_url: str,
     email: str,
     password: str,
-    gemini_key: str,
+    gemini_key: str | None,
     *,
     pro: bool = False,
+    backend: str = "gemini",
+    claude_model: str | None = None,
     student_name: str = "",
     student_number: str = "",
 ):
@@ -66,7 +68,13 @@ async def run(
                     q.auto_answer = student_name
                     logger.info("自動填入姓名：%s = %s", text, student_name)
 
-            answers = solve_questions(questions, gemini_key, pro=pro)
+            answers = solve_questions(
+                questions,
+                gemini_key,
+                pro=pro,
+                backend=backend,
+                claude_model=claude_model,
+            )
             page_unfilled = await fill_form(page, questions, answers)
             all_unfilled.extend(
                 (number_offset + idx, text) for idx, text in page_unfilled
@@ -120,6 +128,12 @@ def main():
     parser = argparse.ArgumentParser(description="Google 表單自動填寫工具")
     parser.add_argument("--url", help="Google 表單 URL")
     parser.add_argument("-p", "--pro", help="使用專業版功能", action="store_true")
+    parser.add_argument(
+        "-b",
+        "--backend",
+        choices=["gemini", "claude"],
+        help="AI 後端（預設讀取 .env 的 AI_BACKEND，否則為 gemini）",
+    )
     args = parser.parse_args()
     if not args.url:
         args.url = input("請輸入 Google 表單 URL：")
@@ -133,7 +147,9 @@ def main():
     if not email or not password:
         logger.error("請在 .env 中設定 GOOGLE_EMAIL 和 GOOGLE_PASSWORD")
         sys.exit(1)
-    if not gemini_key:
+    backend = args.backend or os.getenv("AI_BACKEND", "gemini").lower()
+    claude_model = os.getenv("CLAUDE_MODEL") or None
+    if backend == "gemini" and not gemini_key:
         logger.error("請在 .env 中設定 GEMINI_API_KEY")
         sys.exit(1)
 
@@ -145,6 +161,8 @@ def main():
                 password,
                 gemini_key,
                 pro=args.pro,
+                backend=backend,
+                claude_model=claude_model,
                 student_name=student_name,
                 student_number=student_number,
             )
