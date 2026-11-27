@@ -167,32 +167,43 @@ def _solve_claude(q: Question, model: str) -> str | None:
             logger.error("claude 執行失敗: %s", e)
             break
 
-        if proc.returncode != 0:
-            err = (proc.stderr or proc.stdout).strip()[:300]
-            logger.error("claude 失敗 (code %d): %s", proc.returncode, err)
-            if "limit" in err.lower() and attempt < 2:
-                wait = 60 * (attempt + 1)
-                logger.warning("可能達到用量上限，等待 %d 秒後重試...", wait)
-                time.sleep(wait)
-                continue
-            break
-        result: dict = {}
-        for line in proc.stdout.splitlines():
-            try:
-                event = json.loads(line)
-            except json.JSONDecodeError:
-                continue
-            if isinstance(event, dict) and event.get("type") == "result":
-                result = event
-        if not result:
-            logger.error("claude 輸出找不到結果: %s", proc.stdout[:200])
-            break
+        # 失敗時錯誤訊息通常也在 stdout 最後的 result 事件裡，先解析再判斷
+        result = _parse_claude_result(proc.stdout)
         text = (result.get("result") or "").strip()
-        if result.get("is_error") or not text:
-            logger.error("claude 回傳空白或錯誤內容: %s", str(result)[:200])
-            break
-        return text
+        if proc.returncode == 0 and text and not result.get("is_error"):
+            return text
+
+        err = (
+            text
+            or "; ".join(map(str, result.get("errors") or []))
+            or proc.stderr.strip()
+            or proc.stdout.strip()[-300:]
+            or "空白內容"
+        )
+        logger.error("claude 失敗 (code %d): %s", proc.returncode, err[:300])
+        limited = str(result.get("api_error_status")) == "429" or (
+            proc.returncode != 0 and "limit" in err.lower()
+        )
+        if limited and attempt < 2:
+            wait = 60 * (attempt + 1)
+            logger.warning("可能達到用量上限，等待 %d 秒後重試...", wait)
+            time.sleep(wait)
+            continue
+        break
     return None
+
+
+def _parse_claude_result(stdout: str) -> dict:
+    """取出 stream-json 輸出中最後一個 result 事件，找不到回傳空 dict"""
+    result: dict = {}
+    for line in stdout.splitlines():
+        try:
+            event = json.loads(line)
+        except json.JSONDecodeError:
+            continue
+        if isinstance(event, dict) and event.get("type") == "result":
+            result = event
+    return result
 
 
 def _build_prompt(q: Question) -> str:
