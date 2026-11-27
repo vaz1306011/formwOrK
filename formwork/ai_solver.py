@@ -31,7 +31,8 @@ def solve_questions(
     pro: bool = False,
     backend: str = "gemini",
     claude_model: str | None = None,
-) -> list[str]:
+) -> list[str | None]:
+    """依序作答；作答失敗的題目回傳 None，由填寫端略過"""
     if backend == "claude":
         client = None
         models = [claude_model or (CLAUDE_MODEL_PRO if pro else CLAUDE_MODEL_DEFAULT)]
@@ -39,7 +40,7 @@ def solve_questions(
         client = genai.Client(api_key=gemini_key)
         models = MODELS_PRO if pro else MODELS_DEFAULT
     logger.info("使用後端: %s, 模型: %s", backend, models[0])
-    answers: list[str] = []
+    answers: list[str | None] = []
 
     try:
         for q in questions:
@@ -58,7 +59,10 @@ def solve_questions(
                 answer = _solve(client, q, models)
             answers.append(answer)
             logger.info(
-                "題目 %d: %s... → %s\n----------", q.number, q.text[:40], answer[:60]
+                "題目 %d: %s... → %s\n----------",
+                q.number,
+                q.text[:40],
+                answer[:60] if answer else "（無法作答）",
             )
     except KeyboardInterrupt:
         logger.warning("使用者中斷，停止作答")
@@ -67,7 +71,7 @@ def solve_questions(
     return answers
 
 
-def _solve(client: genai.Client, q: Question, models: list[str]) -> str:
+def _solve(client: genai.Client, q: Question, models: list[str]) -> str | None:
     parts: list[dict] = [{"text": _build_prompt(q)}]
     if q.image_base64:
         parts.append(
@@ -89,7 +93,7 @@ def _solve(client: genai.Client, q: Question, models: list[str]) -> str:
                 if response.text is None:
                     logger.error("%s 回傳空白內容", model)
                     break
-                return response.text.strip()
+                return response.text.strip() or None
             except APIError as e:
                 if e.code == 429:
                     wait = 35 * (attempt + 1)
@@ -103,15 +107,15 @@ def _solve(client: genai.Client, q: Question, models: list[str]) -> str:
             except Exception as e:
                 logger.error("%s 失敗: %s", model, e)
                 break
-    return "（無法作答）"
+    return None
 
 
-def _solve_claude(q: Question, model: str) -> str:
+def _solve_claude(q: Question, model: str) -> str | None:
     """透過本機 Claude Code CLI（使用訂閱登入）作答，圖片以 base64 直接送入。"""
     exe = shutil.which("claude")
     if not exe:
         logger.error("找不到 claude 指令，請先安裝並登入 Claude Code")
-        return "（無法作答）"
+        return None
 
     content: list[dict] = [{"type": "text", "text": _build_prompt(q)}]
     if q.image_base64:
@@ -188,7 +192,7 @@ def _solve_claude(q: Question, model: str) -> str:
             logger.error("claude 回傳空白或錯誤內容: %s", str(result)[:200])
             break
         return text
-    return "（無法作答）"
+    return None
 
 
 def _build_prompt(q: Question) -> str:

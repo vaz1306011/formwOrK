@@ -12,10 +12,10 @@ logger = logging.getLogger(__name__)
 
 
 async def fill_form(
-    page: Page, questions: list[Question], answers: list[str]
+    page: Page, questions: list[Question], answers: list[str | None]
 ) -> list[tuple[int, str]]:
     question_blocks = await page.query_selector_all('[role="listitem"]')
-    q_map: dict[int, list[tuple[Question, str]]] = defaultdict(list)
+    q_map: dict[int, list[tuple[Question, str | None]]] = defaultdict(list)
     for q, a in zip(questions, answers):
         q_map[q.index].append((q, a))
 
@@ -26,6 +26,11 @@ async def fill_form(
             continue
 
         for q, answer in q_map[i]:
+            if answer is None:
+                logger.warning("題目 %d 沒有答案，略過不填", q.number)
+                unfilled.append((q.number, q.text.strip()))
+                continue
+
             logger.info("開始填寫題目 %d: %s", q.number, answer[:60])
 
             filled = False

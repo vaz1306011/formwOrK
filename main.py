@@ -2,6 +2,7 @@ import argparse
 import asyncio
 import logging
 import os
+import shutil
 import sys
 from pathlib import Path
 
@@ -151,6 +152,9 @@ def main():
     claude_model = os.getenv("CLAUDE_MODEL") or None
     if backend == "gemini" and not gemini_key:
         logger.error("請在 .env 中設定 GEMINI_API_KEY")
+        sys.exit(1)
+    if backend == "claude" and not shutil.which("claude"):
+        logger.error("找不到 claude 指令，請先安裝並登入 Claude Code")
         sys.exit(1)
 
     try:
