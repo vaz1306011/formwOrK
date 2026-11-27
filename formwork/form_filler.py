@@ -45,7 +45,7 @@ async def fill_form(
                 else:
                     filled = await _fill_checkbox(block, answer)
             elif q.question_type == "dropdown":
-                filled = await _fill_dropdown(block, answer)
+                filled = await _fill_dropdown(page, block, answer)
             elif q.question_type in ("short_answer", "paragraph"):
                 filled = await _fill_text(block, q.question_type, answer)
 
@@ -211,18 +211,26 @@ async def _fill_checkbox(block, answer: str) -> bool:
     return True
 
 
-async def _fill_dropdown(block, answer: str) -> bool:
+async def _fill_dropdown(page: Page, block, answer: str) -> bool:
     listbox = await block.query_selector('[role="listbox"]')
-    if listbox:
-        await listbox.click()
-        await block.page.wait_for_timeout(500)
-        options = await block.page.query_selector_all('[role="option"]')
-        texts = [(await opt.inner_text()).strip() for opt in options]
-        idx = _find_option(texts, answer)
-        if idx is not None:
-            await options[idx].click()
-            return True
-    return False
+    if not listbox:
+        return False
+    await listbox.click()
+    await page.wait_for_timeout(500)
+    # 其他下拉題的選項也在 DOM 裡但不可見，只取目前展開的這組
+    options = [
+        opt
+        for opt in await page.query_selector_all('[role="option"]')
+        if await opt.is_visible()
+    ]
+    texts = [(await opt.inner_text()).strip() for opt in options]
+    idx = _find_option(texts, answer)
+    if idx is None:
+        await page.keyboard.press("Escape")
+        return False
+    await options[idx].click()
+    await page.wait_for_timeout(500)  # 等選單收合，避免影響下一題
+    return True
 
 
 async def _fill_text(block, q_type: str, answer: str) -> bool:
