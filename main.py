@@ -90,8 +90,16 @@ async def run(
             questions = await parse_form(page, form_url if page_num == 1 else None)
 
             if not questions:
-                logger.warning("沒有解析到任何題目，請檢查表單 URL")
-                break
+                # 說明頁沒有題目，仍要繼續往下一頁
+                logger.warning(
+                    "第 %d 頁沒有解析到任何題目%s",
+                    page_num,
+                    "，請檢查表單 URL" if page_num == 1 else "",
+                )
+                if not await go_to_next_page(page):
+                    break
+                page_num += 1
+                continue
 
             for q in questions:
                 text = q.text.replace("\n", " ").strip()

@@ -5,6 +5,7 @@ import logging
 from dataclasses import dataclass, field
 
 from playwright.async_api import Page
+from playwright.async_api import TimeoutError as PlaywrightTimeoutError
 
 logger = logging.getLogger(__name__)
 
@@ -27,7 +28,10 @@ class Question:
 async def parse_form(page: Page, url: str | None) -> list[Question]:
     if url:
         await page.goto(url, wait_until="networkidle")
-    await page.wait_for_selector('[role="listitem"]', timeout=15000)
+    try:
+        await page.wait_for_selector('[role="listitem"]', timeout=15000)
+    except PlaywrightTimeoutError:
+        return []
 
     question_blocks = await page.query_selector_all('[role="listitem"]')
     questions: list[Question] = []
