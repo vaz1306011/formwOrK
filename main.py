@@ -28,6 +28,7 @@ NUMBER_PATTERN = re.compile(
 # 即使含有相同關鍵字（例如「...の名前として適切なものを答えなさい」）
 # 也不應被誤判為姓名/學號欄位
 AUTO_ANSWER_MAX_LEN = 20
+BACKENDS = ("gemini", "claude")
 
 
 async def run(
@@ -132,7 +133,7 @@ def main():
     parser.add_argument(
         "-b",
         "--backend",
-        choices=["gemini", "claude"],
+        choices=BACKENDS,
         help="AI 後端（預設讀取 .env 的 AI_BACKEND，否則為 gemini）",
     )
     args = parser.parse_args()
@@ -148,7 +149,10 @@ def main():
     if not email or not password:
         logger.error("請在 .env 中設定 GOOGLE_EMAIL 和 GOOGLE_PASSWORD")
         sys.exit(1)
-    backend = args.backend or os.getenv("AI_BACKEND", "gemini").lower()
+    backend = (args.backend or os.getenv("AI_BACKEND") or "gemini").strip().lower()
+    if backend not in BACKENDS:
+        logger.error("AI_BACKEND 只能是 %s，目前為 %r", " 或 ".join(BACKENDS), backend)
+        sys.exit(1)
     claude_model = os.getenv("CLAUDE_MODEL") or None
     if backend == "gemini" and not gemini_key:
         logger.error("請在 .env 中設定 GEMINI_API_KEY")
