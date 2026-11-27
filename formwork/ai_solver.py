@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import json
 import logging
+import os
 import shutil
 import subprocess
 import tempfile
@@ -147,6 +148,13 @@ def _solve_claude(q: Question, model: str) -> str | None:
         "--no-session-persistence",
     ]
 
+    # claude 會優先使用環境中的 API 金鑰計費，移除後才會走訂閱登入
+    env = {
+        k: v
+        for k, v in os.environ.items()
+        if k.upper() not in ("ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN")
+    }
+
     for attempt in range(3):
         try:
             proc = subprocess.run(
@@ -157,6 +165,7 @@ def _solve_claude(q: Question, model: str) -> str | None:
                 encoding="utf-8",
                 timeout=CLAUDE_TIMEOUT,
                 cwd=tempfile.gettempdir(),
+                env=env,
             )
         except subprocess.TimeoutExpired:
             logger.error("claude 逾時 (%d 秒)", CLAUDE_TIMEOUT)
