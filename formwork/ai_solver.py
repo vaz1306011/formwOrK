@@ -54,6 +54,10 @@ def solve_questions(
                     q.auto_answer,
                 )
                 continue
+            if q.question_type == "unsupported":
+                logger.warning("題目 %d: %s... 題型不支援，請手動填寫", q.number, q.text[:40])
+                answers.append(None)
+                continue
             if backend == "claude":
                 answer = _solve_claude(q, models[0])
             else:

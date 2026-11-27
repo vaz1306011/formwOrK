@@ -9,13 +9,19 @@ from playwright.async_api import TimeoutError as PlaywrightTimeoutError
 
 logger = logging.getLogger(__name__)
 
+# 有這些元件代表需要作答（例如檔案上傳），不能當成說明區塊
+UNSUPPORTED_INPUTS = ", ".join(
+    ['input:not([type="hidden"])']
+    + [f'[role="button"][aria-label*="{w}" i]' for w in ("file", "檔案", "ファイル")]
+)
+
 
 @dataclass
 class Question:
     index: int
     text: str
     question_type: (
-        str  # "radio" | "checkbox" | "dropdown" | "short_answer" | "paragraph"
+        str  # "radio" | "checkbox" | "dropdown" | "short_answer" | "paragraph" | "unsupported"
     )
     options: list[str] = field(default_factory=list)
     image_base64: str | None = None
@@ -58,7 +64,8 @@ async def parse_form(page: Page, url: str | None) -> list[Question]:
         checkboxes = await block.query_selector_all('[role="checkbox"]')
         dropdown = await block.query_selector('[role="listbox"]')
         textarea = await block.query_selector("textarea")
-        short_input = await block.query_selector('input[type="text"]')
+        text_inputs = await block.query_selector_all('input[type="text"]')
+        date_input = await block.query_selector('input[type="date"]')
 
         if len(radiogroups) > 1:
             # multiple-choice grid: each radiogroup is one row
@@ -128,6 +135,10 @@ async def parse_form(page: Page, url: str | None) -> list[Question]:
                 label = await c.get_attribute("aria-label")
                 if label:
                     options.append(label)
+        elif date_input or len(text_inputs) > 1:
+            # 日期、時間等由多個欄位組成的題型
+            q_type = "unsupported"
+            options = []
         elif dropdown:
             q_type = "dropdown"
             options = []
@@ -139,8 +150,11 @@ async def parse_form(page: Page, url: str | None) -> list[Question]:
         elif textarea:
             q_type = "paragraph"
             options = []
-        elif short_input:
+        elif text_inputs:
             q_type = "short_answer"
+            options = []
+        elif await block.query_selector(UNSUPPORTED_INPUTS):
+            q_type = "unsupported"
             options = []
         else:
             current_context = text
