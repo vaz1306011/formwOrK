@@ -20,10 +20,12 @@ from formwork.form_parser import parse_form
 from formwork.google_auth import login_google
 
 NAME_PATTERN = re.compile(
-    r"(名前|氏名|姓名|なまえ|your\s*name|name)", re.IGNORECASE
+    r"(名前|氏名|姓名|なまえ|(?<![a-z])name(?![a-z]))", re.IGNORECASE
 )
+# 單獨的「番号」只認整個欄位名稱（例如「番号」「7桁の番号」），避免誤認「電話番号」
 NUMBER_PATTERN = re.compile(
-    r"(出席番号|出席番號|学籍番号|學號|番号|番號|student\s*(number|id))",
+    r"(出席番[号號]|[学學]籍番[号號]|[学學]生番[号號]|[学學][号號]"
+    r"|student\s*(number|id)|^\s*(\d+\s*[桁位]の?)?番[号號])",
     re.IGNORECASE,
 )
 # 姓名/學號欄位通常是短標籤（例如「7桁出席番号」），題目本身較長時
