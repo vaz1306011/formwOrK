@@ -56,61 +56,104 @@ _PREFIX_RE = re.compile(
 )
 
 
+def _parse_prefix(text: str) -> re.Match | None:
+    text = text.strip()
+    # 「3.14」「3:1」這類數值不是「記號 + 內容」
+    if re.match(r"\d\s*[\.．:：]\d", text):
+        return None
+    return _PREFIX_RE.match(text)
+
+
 def _normalize(text: str) -> str:
-    m = _PREFIX_RE.match(text.strip())
+    m = _parse_prefix(text)
     rest = m.group(3).strip() if m else ""
     return (rest or text).strip().lower()
 
 
 def _split_prefix(text: str) -> tuple[str | None, str]:
     """把「A. 第一セクター」或「(ア)」拆成 ("a", "第一セクター") / ("ア", "")，沒有記號前綴則回傳 (None, 原文)"""
-    m = _PREFIX_RE.match(text.strip())
+    m = _parse_prefix(text)
     if m:
         return (m.group(1) or m.group(2)).lower(), m.group(3).strip().lower()
     return None, text.strip().lower()
 
 
-def _matches(label: str, answer: str) -> bool:
-    norm_answer = _normalize(answer)
-    raw_answer = answer.strip().lower()
-    prefix, rest = _split_prefix(label)
-    answer_prefix, _ = _split_prefix(answer)
-    full_norm_label = _normalize(label)
+def _is_number(text: str) -> bool:
+    return re.fullmatch(r"[\d\s.,+\-%]+", text) is not None
+
+
+def _contains(haystack: str, needle: str) -> bool:
+    """子字串比對，但不允許從一串數字中間切開（「110円」不包含「10円」）"""
+    pattern = re.escape(needle)
+    if needle[0].isdigit():
+        pattern = r"(?<![\d.])" + pattern
+    if needle[-1].isdigit():
+        pattern += r"(?![\d.])"
+    return re.search(pattern, haystack) is not None
+
+
+def _find_option(labels: list[str], answer: str) -> int | None:
+    """回傳最符合答案的選項索引。先比對所有選項的精確結果，最後才做模糊比對，
+    有多個可能時寧可不選。"""
+    raw = answer.strip().lower()
+    if not raw:
+        return None
+    norm = _normalize(answer)
+
+    for i, label in enumerate(labels):
+        if label.strip().lower() == raw:
+            return i
+
+    texts = [_normalize(label) for label in labels]
+    for i, text in enumerate(texts):
+        if text in (raw, norm):
+            return i
 
     # AI 只回答記號本身（例如「A」或「A.」），對應選項前綴
-    if prefix and (
-        raw_answer == prefix
-        or norm_answer == prefix
-        or (answer_prefix is not None and answer_prefix == prefix)
-    ):
-        return True
+    answer_prefix, _ = _split_prefix(answer)
+    for i, label in enumerate(labels):
+        prefix, _ = _split_prefix(label)
+        if prefix and (prefix in (raw, norm) or prefix == answer_prefix):
+            return i
 
-    if full_norm_label == norm_answer or full_norm_label == raw_answer:
-        return True
+    # 單一字元與純數值做子字串比對太容易誤判
+    if len(norm) <= 1 or _is_number(norm):
+        return None
+    usable = [i for i, t in enumerate(texts) if len(t) > 1 and not _is_number(t)]
 
-    # 避免單一字元的子字串誤判，只在答案有一定長度時做包含比對
-    if len(norm_answer) > 1 and (
-        full_norm_label in norm_answer or norm_answer in full_norm_label
-    ):
-        return True
-    if rest and len(norm_answer) > 1 and (rest in norm_answer or norm_answer in rest):
-        return True
+    # 答案包含選項：「社会主義です」同時含「社会」「社会主義」時取較完整者
+    inside = [i for i in usable if _contains(norm, texts[i])]
+    inside = [
+        i
+        for i in inside
+        if not any(texts[i] != texts[j] and texts[i] in texts[j] for j in inside)
+    ]
+    if inside:
+        return inside[0] if len(inside) == 1 else None
 
-    return False
+    # 選項包含答案
+    around = [i for i in usable if _contains(texts[i], norm)]
+    return around[0] if len(around) == 1 else None
+
+
+async def _labelled(block, role: str) -> tuple[list, list[str]]:
+    elements, labels = [], []
+    for el in await block.query_selector_all(f'[role="{role}"]'):
+        label = await el.get_attribute("aria-label")
+        if label:
+            elements.append(el)
+            labels.append(label)
+    return elements, labels
 
 
 async def _fill_radio(block, answer: str) -> bool:
-    radios = await block.query_selector_all('[role="radio"]')
-    for r in radios:
-        label = await r.get_attribute("aria-label")
-        if not label:
-            continue
-        if _matches(label, answer):
-            if await r.get_attribute("aria-checked") == "true":
-                return True
-            await r.click()
-            return True
-    return False
+    radios, labels = await _labelled(block, "radio")
+    idx = _find_option(labels, answer)
+    if idx is None:
+        return False
+    if await radios[idx].get_attribute("aria-checked") != "true":
+        await radios[idx].click()
+    return True
 
 
 async def _fill_grid_radio(block, row_index: int, answer: str) -> bool:
@@ -129,19 +172,15 @@ async def _fill_grid_checkbox(block, row_index: int, answer: str) -> bool:
 
 async def _fill_checkbox(block, answer: str) -> bool:
     selected = [a.strip() for a in answer.split(",") if a.strip()]
-    checkboxes = await block.query_selector_all('[role="checkbox"]')
-    filled = False
-    for cb in checkboxes:
-        label = await cb.get_attribute("aria-label")
-        if not label:
-            continue
-        should_check = any(_matches(label, s) for s in selected)
+    checkboxes, labels = await _labelled(block, "checkbox")
+    wanted = {_find_option(labels, s) for s in selected} - {None}
+    if not wanted:
+        return False
+    for i, cb in enumerate(checkboxes):
         is_checked = await cb.get_attribute("aria-checked") == "true"
-        if should_check != is_checked:
+        if (i in wanted) != is_checked:
             await cb.click()
-        if should_check:
-            filled = True
-    return filled
+    return True
 
 
 async def _fill_dropdown(block, answer: str) -> bool:
@@ -150,11 +189,11 @@ async def _fill_dropdown(block, answer: str) -> bool:
         await listbox.click()
         await block.page.wait_for_timeout(500)
         options = await block.page.query_selector_all('[role="option"]')
-        for opt in options:
-            text = (await opt.inner_text()).strip()
-            if _matches(text, answer):
-                await opt.click()
-                return True
+        texts = [(await opt.inner_text()).strip() for opt in options]
+        idx = _find_option(texts, answer)
+        if idx is not None:
+            await options[idx].click()
+            return True
     return False
 
 
