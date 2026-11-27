@@ -4,7 +4,6 @@ import logging
 import os
 import shutil
 import sys
-from pathlib import Path
 
 from dotenv import load_dotenv
 from playwright.async_api import Error as PlaywrightError
@@ -17,7 +16,7 @@ import re
 from formwork.ai_solver import solve_questions
 from formwork.form_filler import fill_form
 from formwork.form_parser import parse_form
-from formwork.google_auth import login_google
+from formwork.google_auth import STATE_FILE, login_google
 
 NAME_PATTERN = re.compile(
     r"(名前|氏名|姓名|なまえ|(?<![a-z])name(?![a-z]))", re.IGNORECASE
@@ -142,9 +141,11 @@ async def run(
 
         input("填寫完成，按 Enter 關閉瀏覽器...")
     finally:
-        await context.storage_state(
-            path=str(Path(__file__).parent / "auth_state" / "google_state.json")
-        )
+        try:
+            await context.storage_state(path=str(STATE_FILE))
+        except PlaywrightError as e:
+            # 瀏覽器已被關閉時存不了，不能蓋掉原本的錯誤
+            logger.warning("登入狀態儲存失敗: %s", e)
         await browser.close()
         await p.stop()
 
