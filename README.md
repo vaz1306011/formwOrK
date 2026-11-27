@@ -37,7 +37,7 @@ GEMINI_API_KEY=your-gemini-api-key
 
 ### Using a Claude subscription instead of Gemini
 
-Install and log in to [Claude Code](https://claude.com/claude-code), then either set `AI_BACKEND=claude` in `.env` or pass `--backend claude`. No API key is needed: each question is answered by calling the local `claude -p` (images are sent as base64, all tools disabled).
+Install and log in to [Claude Code](https://claude.com/claude-code), then either set `AI_BACKEND=claude` in `.env` or pass `--backend claude`. No API key is needed: each question is answered by calling the local `claude -p` (images are sent as base64, all tools disabled). `ANTHROPIC_API_KEY` and `ANTHROPIC_AUTH_TOKEN` are removed from that process so it uses your subscription login.
 
 - Default model is `sonnet` (`opus` with `--pro`); override with `CLAUDE_MODEL`.
 - Each question spawns one CLI call, so it is slower than the Gemini API and counts against your subscription usage limits.
@@ -55,14 +55,16 @@ Flow: log in (or reuse saved session) → parse questions → answer with Gemini
 | File | Description |
 |------|-------------|
 | `main.py` | CLI entry point; wires the whole pipeline together |
-| `google_auth.py` | Logs into Google via Playwright and saves the session to `auth_state/` |
-| `form_parser.py` | Parses form questions (text + image screenshots) |
-| `ai_solver.py` | Calls Gemini to generate answers |
-| `form_filler.py` | Fills the answers into the form |
+| `formwork/google_auth.py` | Logs into Google via Playwright and saves the session to `auth_state/` |
+| `formwork/form_parser.py` | Parses form questions (text + image screenshots) |
+| `formwork/ai_solver.py` | Calls Gemini or the Claude CLI to generate answers |
+| `formwork/form_filler.py` | Fills the answers into the form |
 
 ## Notes
 
 - The login session is stored in `auth_state/` (gitignored) and re-authenticates automatically when it expires.
 - If the account has 2FA or extra security checks, manual intervention may be required.
-- The form is **not submitted by default**, so you can review the answers first. To auto-submit, edit the end of `form_filler.py`.
+- The form is **never submitted automatically**; review the answers and submit it yourself before pressing Enter.
+- Questions that fail to get an answer, or whose type is unsupported (date, time, file upload), are left blank and listed at the end.
+- If a page cannot be advanced (e.g. a required question is blank), the tool stops there so you can finish by hand.
 - CSS selectors follow the current Google Forms DOM; they may need updating if Google changes its markup.
