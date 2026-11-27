@@ -7,6 +7,8 @@ import sys
 from pathlib import Path
 
 from dotenv import load_dotenv
+from playwright.async_api import Error as PlaywrightError
+from playwright.async_api import Page
 
 logger = logging.getLogger("formwork")
 
@@ -29,6 +31,38 @@ NUMBER_PATTERN = re.compile(
 # 也不應被誤判為姓名/學號欄位
 AUTO_ANSWER_MAX_LEN = 20
 BACKENDS = ("gemini", "claude")
+NEXT_LABELS = ("次へ", "Next", "下一頁", "下一步", "繼續")
+
+
+async def _page_signature(page: Page) -> str:
+    """用來判斷是否真的換頁：Google 表單的頁面歷程與各標題文字"""
+    return await page.evaluate(
+        """() => JSON.stringify([
+            document.querySelector('input[name="pageHistory"]')?.value,
+            [...document.querySelectorAll('[role="heading"]')].map(h => h.textContent),
+        ])"""
+    )
+
+
+async def go_to_next_page(page: Page) -> bool:
+    """點擊「下一頁」。沒有下一頁，或點了之後仍停在原頁時回傳 False"""
+    for btn in await page.query_selector_all('div[role="button"] span'):
+        if (await btn.inner_text()).strip() not in NEXT_LABELS:
+            continue
+        before = await _page_signature(page)
+        parent = await btn.evaluate_handle("el => el.closest('[role=\"button\"]')")
+        await parent.click()
+        for _ in range(20):
+            await page.wait_for_timeout(500)
+            try:
+                if await _page_signature(page) != before:
+                    await page.wait_for_load_state("networkidle")
+                    return True
+            except PlaywrightError:
+                pass  # 頁面正在跳轉，稍後再檢查
+        logger.warning("無法前往下一頁（可能有必填題未填寫），請在瀏覽器中手動處理")
+        return False
+    return False
 
 
 async def run(
@@ -84,25 +118,10 @@ async def run(
             total_questions += len(questions)
             number_offset += max(q.number for q in questions)
 
-            next_btn = await page.query_selector('div[role="button"] span')
-            found_next = False
-            if next_btn:
-                all_btns = await page.query_selector_all('div[role="button"] span')
-                for btn in all_btns:
-                    text = (await btn.inner_text()).strip()
-                    if text in ("次へ", "Next", "下一頁", "下一步", "繼續"):
-                        parent = await btn.evaluate_handle(
-                            "el => el.closest('[role=\"button\"]')"
-                        )
-                        await parent.click()
-                        page_num += 1
-                        logger.info("前往第 %d 頁", page_num)
-                        await page.wait_for_timeout(2000)
-                        found_next = True
-                        break
-
-            if not found_next:
+            if not await go_to_next_page(page):
                 break
+            page_num += 1
+            logger.info("前往第 %d 頁", page_num)
 
         filled_count = total_questions - len(all_unfilled)
         logger.info("作答完成度：%d/%d", filled_count, total_questions)
