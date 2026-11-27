@@ -196,15 +196,22 @@ def _build_prompt(q: Question) -> str:
 
     if q.question_type in ("radio", "checkbox", "dropdown"):
         options_str = "\n".join(f"  {opt}" for opt in q.options)
-        kind = "複数選択" if q.question_type == "checkbox" else "単一選択"
+        if q.question_type == "checkbox":
+            kind = "複数選択"
+            pick = "当てはまるものをすべて"
+            separator = "複数ある場合は半角カンマ（,）で区切ってください。\n"
+        else:
+            kind = "単一選択"
+            pick = "一つだけ"
+            separator = ""
         return (
             f"{context_str}"
             f"これは{kind}問題です。\n"
-            f"解答は必ず下の「選択可能なラベル」一覧の中から一つそのまま選び出力してください。\n"
+            f"解答は必ず下の「選択可能なラベル」一覧の中から{pick}そのまま選び出力してください。\n"
             f"一覧内の項目が「ア」「A」のような記号で始まる場合はその記号だけを出力してください。"
             f"記号が付いていない場合は、その項目のテキストを一言一句そのまま出力してください（絶対に自分で記号を作らないこと）。\n"
             f"説明・理由・言い換えは一切出力せず、選んだラベルまたはテキストのみを出力してください。\n"
-            f"複数選択の場合はラベルをカンマで区切ってください。\n\n"
+            f"{separator}\n"
             f"問題：{q.text}\n"
             f"選択可能なラベル（この中から選ぶこと）：\n{options_str}\n\n"
             f"解答ラベル："

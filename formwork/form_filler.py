@@ -56,6 +56,9 @@ _PREFIX_RE = re.compile(
 )
 
 
+_SEPARATOR_RE = re.compile(r"[,，、;；\n]+")
+
+
 def _parse_prefix(text: str) -> re.Match | None:
     text = text.strip()
     # 「3.14」「3:1」這類數值不是「記號 + 內容」
@@ -170,10 +173,30 @@ async def _fill_grid_checkbox(block, row_index: int, answer: str) -> bool:
     return await _fill_checkbox(groups[row_index], answer)
 
 
+def _select_options(labels: list[str], answer: str) -> set[int]:
+    """解析複選答案，回傳要勾選的選項索引"""
+    wanted: set[int] = set()
+    remaining = answer
+    # 選項文字本身含分隔符號時，先整段取出，避免被切開
+    for i in sorted(range(len(labels)), key=lambda i: len(labels[i]), reverse=True):
+        label = labels[i].strip()
+        if not _SEPARATOR_RE.search(label):
+            continue
+        remaining, count = re.subn(
+            re.escape(label), "\n", remaining, flags=re.IGNORECASE
+        )
+        if count:
+            wanted.add(i)
+    for token in _SEPARATOR_RE.split(remaining):
+        idx = _find_option(labels, token)
+        if idx is not None:
+            wanted.add(idx)
+    return wanted
+
+
 async def _fill_checkbox(block, answer: str) -> bool:
-    selected = [a.strip() for a in answer.split(",") if a.strip()]
     checkboxes, labels = await _labelled(block, "checkbox")
-    wanted = {_find_option(labels, s) for s in selected} - {None}
+    wanted = _select_options(labels, answer)
     if not wanted:
         return False
     for i, cb in enumerate(checkboxes):
