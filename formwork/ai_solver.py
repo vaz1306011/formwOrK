@@ -23,6 +23,18 @@ CLAUDE_MODEL_DEFAULT = "sonnet"
 CLAUDE_MODEL_PRO = "opus"
 CLAUDE_TIMEOUT = 180
 CLAUDE_SYSTEM_PROMPT = "あなたはクイズの解答者です。指示された形式で解答のみを出力してください。"
+CLAUDE_AUTH_ERROR_HINTS = (
+    "/login",
+    "not logged in",
+    "invalid api key",
+    "oauth token",
+    "authentication_error",
+    "authentication failed",
+)
+
+
+class ClaudeAuthError(Exception):
+    """claude 因未登入或登入失效而無法作答"""
 
 
 def solve_questions(
@@ -32,15 +44,19 @@ def solve_questions(
     pro: bool = False,
     backend: str = "gemini",
     claude_model: str | None = None,
-) -> list[str | None]:
-    """依序作答；作答失敗的題目回傳 None，由填寫端略過"""
-    if backend == "claude":
-        client = None
-        models = [claude_model or (CLAUDE_MODEL_PRO if pro else CLAUDE_MODEL_DEFAULT)]
-    else:
-        client = genai.Client(api_key=gemini_key)
-        models = MODELS_PRO if pro else MODELS_DEFAULT
-    logger.info("使用後端: %s, 模型: %s", backend, models[0])
+) -> tuple[list[str | None], str]:
+    """依序作答；作答失敗的題目回傳 None，由填寫端略過。
+
+    回傳 (答案, 最後使用的後端)；Claude 登入失效時可能由使用者改選 Gemini。
+    """
+    claude_model = claude_model or (CLAUDE_MODEL_PRO if pro else CLAUDE_MODEL_DEFAULT)
+    gemini_models = MODELS_PRO if pro else MODELS_DEFAULT
+    client: genai.Client | None = None
+    logger.info(
+        "使用後端: %s, 模型: %s",
+        backend,
+        claude_model if backend == "claude" else gemini_models[0],
+    )
     answers: list[str | None] = []
 
     try:
@@ -58,10 +74,19 @@ def solve_questions(
                 logger.warning("題目 %d: %s... 題型不支援，請手動填寫", q.number, q.text[:40])
                 answers.append(None)
                 continue
-            if backend == "claude":
-                answer = _solve_claude(q, models[0])
-            else:
-                answer = _solve(client, q, models)
+            answer = None
+            while True:
+                if backend == "claude":
+                    try:
+                        answer = _solve_claude(q, claude_model)
+                    except ClaudeAuthError:
+                        backend = choose_claude_or_gemini(gemini_key)
+                        continue
+                else:
+                    if client is None:
+                        client = genai.Client(api_key=gemini_key)
+                    answer = _solve(client, q, gemini_models)
+                break
             answers.append(answer)
             logger.info(
                 "題目 %d: %s... → %s\n----------",
@@ -73,7 +98,7 @@ def solve_questions(
         logger.warning("使用者中斷，停止作答")
         raise
 
-    return answers
+    return answers, backend
 
 
 def _solve(client: genai.Client, q: Question, models: list[str]) -> str | None:
@@ -152,12 +177,7 @@ def _solve_claude(q: Question, model: str) -> str | None:
         "--no-session-persistence",
     ]
 
-    # claude 會優先使用環境中的 API 金鑰計費，移除後才會走訂閱登入
-    env = {
-        k: v
-        for k, v in os.environ.items()
-        if k.upper() not in ("ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN")
-    }
+    env = _claude_env()
 
     for attempt in range(3):
         try:
@@ -194,6 +214,8 @@ def _solve_claude(q: Question, model: str) -> str | None:
             or "空白內容"
         )
         logger.error("claude 失敗 (code %d): %s", proc.returncode, err[:300])
+        if _is_claude_auth_error(result, err):
+            raise ClaudeAuthError(err)
         limited = str(result.get("api_error_status")) == "429" or (
             proc.returncode != 0 and "limit" in err.lower()
         )
@@ -204,6 +226,81 @@ def _solve_claude(q: Question, model: str) -> str | None:
             continue
         break
     return None
+
+
+def _claude_env() -> dict[str, str]:
+    """claude 會優先使用環境中的 API 金鑰計費，移除後才會走訂閱登入"""
+    return {
+        k: v
+        for k, v in os.environ.items()
+        if k.upper() not in ("ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN")
+    }
+
+
+def _claude_logged_in(exe: str) -> bool:
+    """以 claude auth status 確認是否已登入，無法判斷時視為未登入"""
+    try:
+        proc = subprocess.run(
+            [exe, "auth", "status", "--json"],
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            timeout=30,
+            env=_claude_env(),
+        )
+        return bool(json.loads(proc.stdout).get("loggedIn"))
+    except (subprocess.TimeoutExpired, json.JSONDecodeError, AttributeError, OSError):
+        return False
+
+
+def _run_claude_login(exe: str) -> bool:
+    """執行互動式 claude auth login，回傳之後是否已登入"""
+    try:
+        subprocess.run([exe, "auth", "login"], env=_claude_env())
+    except KeyboardInterrupt:
+        raise
+    except Exception as e:
+        logger.error("claude auth login 執行失敗: %s", e)
+        return False
+    if _claude_logged_in(exe):
+        logger.info("Claude 登入成功")
+        return True
+    logger.error("Claude 登入失敗")
+    return False
+
+
+def claude_logged_in() -> bool:
+    exe = shutil.which("claude")
+    return bool(exe) and _claude_logged_in(exe)
+
+
+def choose_claude_or_gemini(gemini_key: str | None) -> str:
+    """Claude 未登入時讓使用者選擇登入 Claude 或改用 Gemini，回傳選定的後端"""
+    exe = shutil.which("claude")
+    logger.warning("Claude Code 未登入或登入已失效")
+    while True:
+        print("  1) 登入 Claude（執行 claude auth login）")
+        print("  2) 改用 Gemini" + ("" if gemini_key else "（需在 .env 設定 GEMINI_API_KEY）"))
+        try:
+            choice = input("請選擇 [1/2]：").strip()
+        except EOFError:
+            logger.error("無法讀取輸入")
+            raise KeyboardInterrupt from None
+        if choice == "1":
+            if exe and _run_claude_login(exe):
+                return "claude"
+        elif choice == "2":
+            if gemini_key:
+                logger.info("改用 Gemini 作答")
+                return "gemini"
+            logger.error("未設定 GEMINI_API_KEY，無法改用 Gemini")
+
+
+def _is_claude_auth_error(result: dict, err: str) -> bool:
+    if str(result.get("api_error_status")) == "401":
+        return True
+    lowered = err.lower()
+    return any(hint in lowered for hint in CLAUDE_AUTH_ERROR_HINTS)
 
 
 def _parse_claude_result(stdout: str) -> dict:

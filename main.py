@@ -13,7 +13,7 @@ logger = logging.getLogger("formwork")
 
 import re
 
-from formwork.ai_solver import solve_questions
+from formwork.ai_solver import choose_claude_or_gemini, claude_logged_in, solve_questions
 from formwork.form_filler import fill_form
 from formwork.form_parser import parse_form
 from formwork.google_auth import STATE_FILE, login_google
@@ -113,7 +113,7 @@ async def run(
                     q.auto_answer = student_name
                     logger.info("自動填入姓名：%s = %s", text, student_name)
 
-            answers = solve_questions(
+            answers, backend = solve_questions(
                 questions,
                 gemini_key,
                 pro=pro,
@@ -190,6 +190,12 @@ def main():
     if backend == "claude" and not shutil.which("claude"):
         logger.error("找不到 claude 指令，請先安裝並登入 Claude Code")
         sys.exit(1)
+    try:
+        if backend == "claude" and not claude_logged_in():
+            backend = choose_claude_or_gemini(gemini_key)
+    except KeyboardInterrupt:
+        logger.warning("已中斷，結束程式")
+        sys.exit(130)
 
     try:
         asyncio.run(

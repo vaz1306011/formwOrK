@@ -37,7 +37,7 @@ GEMINI_API_KEY=your-gemini-api-key
 
 ### Using a Claude subscription instead of Gemini
 
-Install and log in to [Claude Code](https://claude.com/claude-code), then either set `AI_BACKEND=claude` in `.env` or pass `--backend claude`. No API key is needed: each question is answered by calling the local `claude -p` (images are sent as base64, all tools disabled). `ANTHROPIC_API_KEY` and `ANTHROPIC_AUTH_TOKEN` are removed from that process so it uses your subscription login.
+Install and log in to [Claude Code](https://claude.com/claude-code), then either set `AI_BACKEND=claude` in `.env` or pass `--backend claude`. No API key is needed: each question is answered by calling the local `claude -p` (images are sent as base64, all tools disabled). `ANTHROPIC_API_KEY` and `ANTHROPIC_AUTH_TOKEN` are removed from that process so it uses your subscription login. If Claude Code is not logged in (checked before answering) or a request fails with an authentication error, you are asked whether to run `claude auth login` or switch to Gemini (needs `GEMINI_API_KEY`) for the rest of the run.
 
 - Default model is `sonnet` (`opus` with `--pro`); override with `CLAUDE_MODEL`.
 - Each question spawns one CLI call, so it is slower than the Gemini API and counts against your subscription usage limits.
