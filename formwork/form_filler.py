@@ -155,9 +155,9 @@ async def _labelled(block, role: str) -> tuple[list, list[str]]:
     return elements, labels
 
 
-async def _wait_attr(el, name: str, expected: bool) -> bool:
+async def _wait_attr(el, name: str, expected: bool, tries: int = 20) -> bool:
     """force 點擊不保證點中，等屬性變成預期值才算成功（不用 rAF，最小化時也能等）"""
-    for _ in range(20):
+    for _ in range(tries):
         if (await el.get_attribute(name) == "true") == expected:
             return True
         await asyncio.sleep(0.1)
@@ -246,7 +246,7 @@ async def _fill_dropdown(page: Page, block, answer: str) -> bool:
     await target.click(force=True)
     # 後面的 force 點擊不檢查遮擋，選單沒收合會點到選單裡的選項，一定要等它關掉
     await _wait_popup_closed(page, listbox)
-    for _ in range(20):
+    for _ in range(5):
         if await _dropdown_selected(listbox, target, target_value, texts[idx]):
             return True
         await asyncio.sleep(0.1)
@@ -267,14 +267,12 @@ async def _dropdown_selected(listbox, target, target_value: str | None, text: st
 
 
 async def _wait_popup_closed(page: Page, listbox) -> None:
-    """等展開的下拉選單收合；收不起來就按 Escape 再等一次"""
-    for attempt in range(2):
-        if await _wait_attr(listbox, "aria-expanded", False):
-            await asyncio.sleep(0.3)  # 等收合動畫結束
-            return
-        if attempt == 0:
-            await page.keyboard.press("Escape")
-    logger.warning("下拉選單沒有收合")
+    """等展開的下拉選單收合，最多等 0.5 秒（跟原本固定等待一樣），沒收合就按 Escape 關掉。
+
+    視窗最小化時不會畫面更新，收合動畫可能一直停著，不能無上限地等或多等幾輪。
+    """
+    if not await _wait_attr(listbox, "aria-expanded", False, tries=5):
+        await page.keyboard.press("Escape")
 
 
 async def _fill_text(block, q_type: str, answer: str) -> bool:
