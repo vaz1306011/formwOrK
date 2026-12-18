@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import asyncio
 import logging
 import re
 from collections import defaultdict
@@ -154,6 +155,15 @@ async def _labelled(block, role: str) -> tuple[list, list[str]]:
     return elements, labels
 
 
+async def _wait_attr(el, name: str, expected: bool) -> bool:
+    """force 點擊不保證點中，等屬性變成預期值才算成功（不用 rAF，最小化時也能等）"""
+    for _ in range(20):
+        if (await el.get_attribute(name) == "true") == expected:
+            return True
+        await asyncio.sleep(0.1)
+    return False
+
+
 async def _fill_radio(block, answer: str) -> bool:
     radios, labels = await _labelled(block, "radio")
     idx = _find_option(labels, answer)
@@ -161,7 +171,7 @@ async def _fill_radio(block, answer: str) -> bool:
         return False
     if await radios[idx].get_attribute("aria-checked") != "true":
         await radios[idx].click(force=True)
-    return True
+    return await _wait_attr(radios[idx], "aria-checked", True)
 
 
 async def _fill_grid_radio(block, row_index: int, answer: str) -> bool:
@@ -204,11 +214,13 @@ async def _fill_checkbox(block, answer: str) -> bool:
     wanted = _select_options(labels, answer)
     if not wanted:
         return False
+    ok = True
     for i, cb in enumerate(checkboxes):
         is_checked = await cb.get_attribute("aria-checked") == "true"
         if (i in wanted) != is_checked:
             await cb.click(force=True)
-    return True
+            ok = await _wait_attr(cb, "aria-checked", i in wanted) and ok
+    return ok
 
 
 async def _fill_dropdown(page: Page, block, answer: str) -> bool:
@@ -230,7 +242,10 @@ async def _fill_dropdown(page: Page, block, answer: str) -> bool:
         return False
     await options[idx].click(force=True)
     await page.wait_for_timeout(500)  # 等選單收合，避免影響下一題
-    return True
+    selected = await listbox.query_selector('[role="option"][aria-selected="true"]')
+    if selected and ((await selected.text_content()) or "").strip() == texts[idx]:
+        return True
+    return await _wait_attr(options[idx], "aria-selected", True)
 
 
 async def _fill_text(block, q_type: str, answer: str) -> bool:
