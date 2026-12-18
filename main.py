@@ -52,7 +52,7 @@ async def go_to_next_page(page: Page) -> bool:
             continue
         before = await _page_signature(page)
         parent = await btn.evaluate_handle("el => el.closest('[role=\"button\"]')")
-        await parent.click()
+        await parent.click(force=True)
         for _ in range(20):
             await page.wait_for_timeout(500)
             try:

@@ -160,7 +160,7 @@ async def _fill_radio(block, answer: str) -> bool:
     if idx is None:
         return False
     if await radios[idx].get_attribute("aria-checked") != "true":
-        await radios[idx].click()
+        await radios[idx].click(force=True)
     return True
 
 
@@ -207,7 +207,7 @@ async def _fill_checkbox(block, answer: str) -> bool:
     for i, cb in enumerate(checkboxes):
         is_checked = await cb.get_attribute("aria-checked") == "true"
         if (i in wanted) != is_checked:
-            await cb.click()
+            await cb.click(force=True)
     return True
 
 
@@ -215,7 +215,7 @@ async def _fill_dropdown(page: Page, block, answer: str) -> bool:
     listbox = await block.query_selector('[role="listbox"]')
     if not listbox:
         return False
-    await listbox.click()
+    await listbox.click(force=True)
     await page.wait_for_timeout(500)
     # 其他下拉題的選項也在 DOM 裡但不可見，只取目前展開的這組
     options = [
@@ -228,7 +228,7 @@ async def _fill_dropdown(page: Page, block, answer: str) -> bool:
     if idx is None:
         await page.keyboard.press("Escape")
         return False
-    await options[idx].click()
+    await options[idx].click(force=True)
     await page.wait_for_timeout(500)  # 等選單收合，避免影響下一題
     return True
 
