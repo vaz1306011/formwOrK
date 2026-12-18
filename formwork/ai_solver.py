@@ -21,7 +21,8 @@ MODELS_PRO = ["gemini-3.1-pro-preview", "gemini-3.8-flash"]
 
 CLAUDE_MODEL_DEFAULT = "sonnet"
 CLAUDE_MODEL_PRO = "opus"
-CLAUDE_TIMEOUT = 300
+CLAUDE_TIMEOUT = 180
+CLAUDE_BATCH_TIMEOUT = 300
 BATCH_SIZE = 10  # 一次請求最多帶幾題
 PENDING = object()  # 尚未作答的占位值
 CLAUDE_SYSTEM_PROMPT = "あなたはクイズの解答者です。指示された形式で解答のみを出力してください。"
@@ -78,13 +79,13 @@ def solve_questions(
             answers.append(PENDING)
             pending.append(q)
 
-    def ask(prompt: str, images: list[str]) -> str | None:
+    def ask(prompt: str, images: list[str], timeout: int = CLAUDE_TIMEOUT) -> str | None:
         """依目前後端送出一次請求；Claude 登入失效時改選後端後重試"""
         nonlocal backend, client
         while True:
             if backend == "claude":
                 try:
-                    return _solve_claude(prompt, images, claude_model)
+                    return _solve_claude(prompt, images, claude_model, timeout)
                 except ClaudeAuthError:
                     backend = choose_claude_or_gemini(gemini_key)
             else:
@@ -117,7 +118,7 @@ def solve_questions(
             if len(chunk) > 1:
                 prompt, images = _build_batch_prompt(chunk)
                 logger.info("一次詢問 %d 題...", len(chunk))
-                reply = ask(prompt, images)
+                reply = ask(prompt, images, CLAUDE_BATCH_TIMEOUT)
                 if reply is None:
                     # 請求本身失敗時單題重問多半也會失敗，整批留空
                     logger.warning("批次請求失敗，這 %d 題留空", len(chunk))
@@ -175,7 +176,9 @@ def _solve(
     return None
 
 
-def _solve_claude(prompt: str, images: list[str], model: str) -> str | None:
+def _solve_claude(
+    prompt: str, images: list[str], model: str, timeout: int = CLAUDE_TIMEOUT
+) -> str | None:
     """透過本機 Claude Code CLI（使用訂閱登入）作答，圖片以 base64 直接送入。"""
     exe = shutil.which("claude")
     if not exe:
@@ -222,12 +225,12 @@ def _solve_claude(prompt: str, images: list[str], model: str) -> str | None:
                 capture_output=True,
                 text=True,
                 encoding="utf-8",
-                timeout=CLAUDE_TIMEOUT,
+                timeout=timeout,
                 cwd=tempfile.gettempdir(),
                 env=env,
             )
         except subprocess.TimeoutExpired:
-            logger.error("claude 逾時 (%d 秒)", CLAUDE_TIMEOUT)
+            logger.error("claude 逾時 (%d 秒)", timeout)
             continue
         except KeyboardInterrupt:
             raise
