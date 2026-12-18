@@ -90,6 +90,7 @@ async def run(
         total_questions = 0
         number_offset = 0
         all_unfilled: list[tuple[int, str]] = []
+        stopped: str | None = None  # 後端停用原因，前一頁停用後後面幾頁不再請求
 
         while True:
             questions = await parse_form(page, form_url if page_num == 1 else None)
@@ -126,12 +127,13 @@ async def run(
                     q.auto_answer = q.options[0]
                     logger.info("自動勾選記錄電子郵件：%s", q.options[0])
 
-            answers, backend = solve_questions(
+            answers, backend, stopped = solve_questions(
                 questions,
                 gemini_key,
                 pro=pro,
                 backend=backend,
                 claude_model=claude_model,
+                stopped=stopped,
             )
             page_unfilled = await fill_form(page, questions, answers)
             all_unfilled.extend(

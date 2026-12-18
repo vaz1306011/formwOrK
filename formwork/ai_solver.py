@@ -67,10 +67,12 @@ def solve_questions(
     pro: bool = False,
     backend: str = "gemini",
     claude_model: str | None = None,
-) -> tuple[list[str | None], str]:
+    stopped: str | None = None,
+) -> tuple[list[str | None], str, str | None]:
     """依序作答；作答失敗的題目回傳 None，由填寫端略過。
 
-    回傳 (答案, 最後使用的後端)；Claude 登入失效時可能由使用者改選 Gemini。
+    回傳 (答案, 最後使用的後端, 後端停用原因)；Claude 登入失效時可能由使用者改選 Gemini。
+    stopped 傳入前幾頁回傳的停用原因時，這一頁不再送出請求，直接全部留空。
     """
     claude_model = claude_model or (CLAUDE_MODEL_PRO if pro else CLAUDE_MODEL_DEFAULT)
     gemini_models = MODELS_PRO if pro else MODELS_DEFAULT
@@ -122,7 +124,9 @@ def solve_questions(
     groups += [[q] for q in pending if counts[q.number] > 1]
 
     results: dict[int, str | None] = {}
-    stopped: str | None = None  # 後端無法使用的原因；設定後剩下的題目都留空
+    # 後端無法使用的原因；設定後剩下的題目都留空
+    if stopped:
+        logger.error("後端無法作答（%s），本頁題目留空", stopped)
     failure_streak = 0
 
     def record(q: Question, answer: str | None) -> None:
@@ -210,7 +214,8 @@ def solve_questions(
 
     answers = [results[id(q)] if a is PENDING else a for q, a in zip(questions, answers)]
 
-    return answers, backend
+    # 只有後端整個不能用的狀態帶到下一頁；連續逾時等可能只是暫時的
+    return answers, backend, stopped if stopped in BACKEND_DOWN else None
 
 
 def _solve(
