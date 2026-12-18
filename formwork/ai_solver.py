@@ -174,7 +174,9 @@ def solve_questions(
         try:
             reply = ask(prompt, images, CLAUDE_BATCH_TIMEOUT)
         except SolveError as e:
-            note_failure(e.kind)
+            # 批次逾時多半是一次帶太多題，拆小重問即可，不算後端出問題
+            if e.kind != TIMEOUT:
+                note_failure(e.kind)
             if stopped:
                 for q in qs:
                     record(q, None)
