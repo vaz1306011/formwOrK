@@ -4,6 +4,7 @@ import asyncio
 import logging
 import re
 from collections import defaultdict
+from typing import Awaitable, Callable
 
 from playwright.async_api import Page
 
@@ -49,7 +50,7 @@ async def fill_form(
                 else:
                     filled = await _fill_checkbox(block, answer, checks)
             elif q.question_type == "dropdown":
-                filled = await _fill_dropdown(page, block, answer)
+                filled = await _fill_dropdown(page, block, answer, checks)
             elif q.question_type in ("short_answer", "paragraph"):
                 filled = await _fill_text(block, q.question_type, answer)
 
@@ -66,7 +67,8 @@ async def fill_form(
     return unfilled
 
 
-Check = tuple  # (元素, 屬性名稱, 預期是否為 "true")
+# (元素, 屬性名稱, 預期是否為 "true")，或回傳是否已選中的 async 函式
+Check = tuple | Callable[[], Awaitable[bool]]
 
 
 async def _confirm_clicks(
@@ -81,8 +83,13 @@ async def _confirm_clicks(
     for _ in range(20):
         still = []
         for item in remaining:
-            for el, name, expected in item[2]:
-                if (await el.get_attribute(name) == "true") != expected:
+            for check in item[2]:
+                if callable(check):
+                    ok = await check()
+                else:
+                    el, name, expected = check
+                    ok = (await el.get_attribute(name) == "true") == expected
+                if not ok:
                     still.append(item)
                     break
         remaining = still
@@ -264,7 +271,8 @@ async def _fill_checkbox(block, answer: str, checks: list[Check]) -> bool:
     return True
 
 
-async def _fill_dropdown(page: Page, block, answer: str) -> bool:
+async def _fill_dropdown(page: Page, block, answer: str, checks: list[Check]) -> bool:
+    """選取答案；選中與否由 fill_form 整頁一起確認（最小化時屬性更新會慢約 1 秒）"""
     listbox = await block.query_selector('[role="listbox"]')
     if not listbox:
         return False
@@ -287,11 +295,10 @@ async def _fill_dropdown(page: Page, block, answer: str) -> bool:
     await target.click(force=True)
     # 後面的 force 點擊不檢查遮擋，選單沒收合會點到選單裡的選項，一定要等它關掉
     await _wait_popup_closed(page, listbox)
-    for _ in range(5):
-        if await _dropdown_selected(listbox, target, target_value, texts[idx]):
-            return True
-        await asyncio.sleep(0.1)
-    return False
+    checks.append(
+        lambda: _dropdown_selected(listbox, target, target_value, texts[idx])
+    )
+    return True
 
 
 async def _dropdown_selected(listbox, target, target_value: str | None, text: str) -> bool:
