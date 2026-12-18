@@ -173,7 +173,11 @@ async def run(
 
 def main():
     handler = logging.StreamHandler()
-    handler.setFormatter(logging.Formatter("%(levelname)s: %(message)s"))
+    handler.setFormatter(
+        logging.Formatter(
+            "%(asctime)s.%(msecs)03d %(levelname)s: %(message)s", datefmt="%H:%M:%S"
+        )
+    )
     logging.getLogger("formwork").setLevel(logging.INFO)
     logging.getLogger("formwork").addHandler(handler)
     load_dotenv()
