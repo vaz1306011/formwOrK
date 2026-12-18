@@ -27,6 +27,10 @@ NUMBER_PATTERN = re.compile(
     r"|student\s*(number|id)|^\s*(\d+\s*[桁位]の?)?番[号號])",
     re.IGNORECASE,
 )
+# Google 表單「記錄電子郵件」的單一勾選框，題目通常只寫「メール」「Email」
+EMAIL_PATTERN = re.compile(
+    r"(メール|e-?mail|電子郵件|電子信箱|信箱)", re.IGNORECASE
+)
 # 姓名/學號欄位通常是短標籤（例如「7桁出席番号」），題目本身較長時
 # 即使含有相同關鍵字（例如「...の名前として適切なものを答えなさい」）
 # 也不應被誤判為姓名/學號欄位
@@ -112,6 +116,15 @@ async def run(
                 elif student_name and is_short_label and NAME_PATTERN.search(text):
                     q.auto_answer = student_name
                     logger.info("自動填入姓名：%s = %s", text, student_name)
+                elif (
+                    q.question_type == "checkbox"
+                    and q.grid_row is None
+                    and len(q.options) == 1
+                    and is_short_label
+                    and EMAIL_PATTERN.search(text)
+                ):
+                    q.auto_answer = q.options[0]
+                    logger.info("自動勾選記錄電子郵件：%s", q.options[0])
 
             answers, backend = solve_questions(
                 questions,
