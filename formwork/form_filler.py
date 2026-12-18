@@ -21,6 +21,8 @@ async def fill_form(
         q_map[q.index].append((q, a))
 
     unfilled: list[tuple[int, str]] = []
+    # 點了之後要確認的 (題目, 答案, 檢查項目)，整頁點完再一起確認
+    pending: list[tuple[Question, str, list[Check]]] = []
 
     for i, block in enumerate(question_blocks):
         if i not in q_map:
@@ -35,16 +37,17 @@ async def fill_form(
             logger.info("開始填寫題目 %d: %s", q.number, answer[:60])
 
             filled = False
+            checks: list[Check] = []
             if q.question_type == "radio":
                 if q.grid_row is not None:
-                    filled = await _fill_grid_radio(block, q.grid_row, answer)
+                    filled = await _fill_grid_radio(block, q.grid_row, answer, checks)
                 else:
-                    filled = await _fill_radio(block, answer)
+                    filled = await _fill_radio(block, answer, checks)
             elif q.question_type == "checkbox":
                 if q.grid_row is not None:
-                    filled = await _fill_grid_checkbox(block, q.grid_row, answer)
+                    filled = await _fill_grid_checkbox(block, q.grid_row, answer, checks)
                 else:
-                    filled = await _fill_checkbox(block, answer)
+                    filled = await _fill_checkbox(block, answer, checks)
             elif q.question_type == "dropdown":
                 filled = await _fill_dropdown(page, block, answer)
             elif q.question_type in ("short_answer", "paragraph"):
@@ -53,8 +56,40 @@ async def fill_form(
             if not filled:
                 logger.warning("題目 %d 無法填入答案: %s", q.number, answer[:60])
                 unfilled.append((q.number, q.text.strip()))
+            elif checks:
+                pending.append((q, answer, checks))
 
+    for q, answer in await _confirm_clicks(pending):
+        logger.warning("題目 %d 點擊後沒有選中: %s", q.number, answer[:60])
+        unfilled.append((q.number, q.text.strip()))
+    unfilled.sort(key=lambda item: item[0])
     return unfilled
+
+
+Check = tuple  # (元素, 屬性名稱, 預期是否為 "true")
+
+
+async def _confirm_clicks(
+    pending: list[tuple[Question, str, list[Check]]],
+) -> list[tuple[Question, str]]:
+    """確認 force 點擊真的點中，回傳最後仍沒點中的題目。
+
+    視窗最小化時頁面更新屬性可能被拖到約 1 秒一次，逐題等會每題慢 1 秒，
+    所以整頁點完後才一起等，最多等 2 秒。
+    """
+    remaining = pending
+    for _ in range(20):
+        still = []
+        for item in remaining:
+            for el, name, expected in item[2]:
+                if (await el.get_attribute(name) == "true") != expected:
+                    still.append(item)
+                    break
+        remaining = still
+        if not remaining:
+            break
+        await asyncio.sleep(0.1)
+    return [(q, answer) for q, answer, _ in remaining]
 
 
 _PREFIX_RE = re.compile(
@@ -156,7 +191,7 @@ async def _labelled(block, role: str) -> tuple[list, list[str]]:
 
 
 async def _wait_attr(el, name: str, expected: bool, tries: int = 20) -> bool:
-    """force 點擊不保證點中，等屬性變成預期值才算成功（不用 rAF，最小化時也能等）"""
+    """等屬性變成預期值（不用 rAF，最小化時也能等）"""
     for _ in range(tries):
         if (await el.get_attribute(name) == "true") == expected:
             return True
@@ -164,28 +199,34 @@ async def _wait_attr(el, name: str, expected: bool, tries: int = 20) -> bool:
     return False
 
 
-async def _fill_radio(block, answer: str) -> bool:
+async def _fill_radio(block, answer: str, checks: list[Check]) -> bool:
+    """點選答案；點中與否由 fill_form 整頁一起確認"""
     radios, labels = await _labelled(block, "radio")
     idx = _find_option(labels, answer)
     if idx is None:
         return False
     if await radios[idx].get_attribute("aria-checked") != "true":
         await radios[idx].click(force=True)
-    return await _wait_attr(radios[idx], "aria-checked", True)
+        checks.append((radios[idx], "aria-checked", True))
+    return True
 
 
-async def _fill_grid_radio(block, row_index: int, answer: str) -> bool:
+async def _fill_grid_radio(
+    block, row_index: int, answer: str, checks: list[Check]
+) -> bool:
     radiogroups = await block.query_selector_all('[role="radiogroup"]')
     if row_index >= len(radiogroups):
         return False
-    return await _fill_radio(radiogroups[row_index], answer)
+    return await _fill_radio(radiogroups[row_index], answer, checks)
 
 
-async def _fill_grid_checkbox(block, row_index: int, answer: str) -> bool:
+async def _fill_grid_checkbox(
+    block, row_index: int, answer: str, checks: list[Check]
+) -> bool:
     groups = await block.query_selector_all('[role="group"]')
     if row_index >= len(groups):
         return False
-    return await _fill_checkbox(groups[row_index], answer)
+    return await _fill_checkbox(groups[row_index], answer, checks)
 
 
 def _select_options(labels: list[str], answer: str) -> set[int]:
@@ -209,18 +250,18 @@ def _select_options(labels: list[str], answer: str) -> set[int]:
     return wanted
 
 
-async def _fill_checkbox(block, answer: str) -> bool:
+async def _fill_checkbox(block, answer: str, checks: list[Check]) -> bool:
+    """勾選答案；點中與否由 fill_form 整頁一起確認"""
     checkboxes, labels = await _labelled(block, "checkbox")
     wanted = _select_options(labels, answer)
     if not wanted:
         return False
-    ok = True
     for i, cb in enumerate(checkboxes):
         is_checked = await cb.get_attribute("aria-checked") == "true"
         if (i in wanted) != is_checked:
             await cb.click(force=True)
-            ok = await _wait_attr(cb, "aria-checked", i in wanted) and ok
-    return ok
+            checks.append((cb, "aria-checked", i in wanted))
+    return True
 
 
 async def _fill_dropdown(page: Page, block, answer: str) -> bool:
