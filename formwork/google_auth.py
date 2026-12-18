@@ -12,7 +12,16 @@ STATE_FILE = STATE_DIR / "google_state.json"
 
 async def login_google(email: str, password: str) -> tuple:
     p = await async_playwright().start()
-    browser = await p.chromium.launch(headless=False)
+    # 視窗最小化或被遮住時 Chromium 會節流背景頁面，導致填答變慢，因此全部關掉
+    browser = await p.chromium.launch(
+        headless=False,
+        args=[
+            "--disable-background-timer-throttling",
+            "--disable-renderer-backgrounding",
+            "--disable-backgrounding-occluded-windows",
+            "--disable-features=CalculateNativeWinOcclusion",
+        ],
+    )
 
     if STATE_FILE.exists():
         context = await browser.new_context(
