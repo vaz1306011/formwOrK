@@ -370,8 +370,11 @@ def _solve_claude(
         logger.error("claude 失敗 (code %d): %s", proc.returncode, err[:300])
         if _is_claude_auth_error(result, err):
             raise ClaudeAuthError(err)
-        limited = str(result.get("api_error_status")) == "429" or (
-            proc.returncode != 0 and "limit" in err.lower()
+        status = result.get("api_error_status")
+        kind = _classify_error(int(status) if str(status).isdigit() else None, err)
+        # 「limit」字樣也可能出現在請求太大的錯誤裡，已判斷出其他原因時不當成用量上限
+        limited = kind == QUOTA or (
+            proc.returncode != 0 and kind == OTHER and "limit" in err.lower()
         )
         if limited:
             if attempt < 2:
@@ -380,10 +383,7 @@ def _solve_claude(
                 time.sleep(wait)
                 continue
             raise SolveError(QUOTA, err)
-        status = result.get("api_error_status")
-        raise SolveError(
-            _classify_error(int(status) if str(status).isdigit() else None, err), err
-        )
+        raise SolveError(kind, err)
     raise SolveError(QUOTA, "重試後仍達到用量上限")
 
 
