@@ -286,3 +286,39 @@ async def _fill_text(block, q_type: str, answer: str) -> bool:
         await inp.fill(answer)
         return True
     return False
+
+
+# 「記録する」(ja)、record (en)、記錄/紀錄 (zh)
+_RECORD_EMAIL_RE = re.compile(r"(記録|記錄|紀錄|record)", re.IGNORECASE)
+
+
+async def check_record_email(page: Page) -> bool:
+    """勾選 Google 表單「記錄電子郵件地址」的方框。
+
+    這個方框的文字不一定放在 aria-label，所以改從只包含它的外層區塊取文字，
+    只要含有 email 地址和「記錄」字樣就視為目標。回傳是否有勾選到。"""
+    found = False
+    for cb in await page.query_selector_all('[role="checkbox"]'):
+        text = await cb.evaluate(
+            """el => {
+                // 往上找只包含這一個方框的最外層區塊，避免讀到其他題目的文字
+                let box = el;
+                for (let i = 0; i < 4; i++) {
+                    const up = box.parentElement;
+                    if (!up || up.querySelectorAll('[role="checkbox"]').length > 1) break;
+                    box = up;
+                }
+                return [el.getAttribute('aria-label'), box.innerText]
+                    .filter(Boolean).join(' ');
+            }"""
+        )
+        if "@" not in text or not _RECORD_EMAIL_RE.search(text):
+            continue
+        found = True
+        if await cb.get_attribute("aria-checked") != "true":
+            await cb.click(force=True)
+        if await _wait_attr(cb, "aria-checked", True):
+            logger.info("已勾選記錄電子郵件")
+        else:
+            logger.warning("記錄電子郵件的方框勾選失敗")
+    return found

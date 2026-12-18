@@ -14,7 +14,7 @@ logger = logging.getLogger("formwork")
 import re
 
 from formwork.ai_solver import choose_claude_or_gemini, claude_logged_in, solve_questions
-from formwork.form_filler import fill_form
+from formwork.form_filler import check_record_email, fill_form
 from formwork.form_parser import parse_form
 from formwork.google_auth import STATE_FILE, login_google
 
@@ -35,6 +35,17 @@ EMAIL_PATTERN = re.compile(
 # 即使含有相同關鍵字（例如「...の名前として適切なものを答えなさい」）
 # 也不應被誤判為姓名/學號欄位
 AUTO_ANSWER_MAX_LEN = 20
+
+
+def _is_record_email(q) -> bool:
+    return (
+        q.question_type == "checkbox"
+        and q.grid_row is None
+        and len(q.options) <= 1
+        and len(q.text.strip()) <= AUTO_ANSWER_MAX_LEN
+        and EMAIL_PATTERN.search(q.text) is not None
+    )
+
 BACKENDS = ("gemini", "claude")
 NEXT_LABELS = ("次へ", "Next", "下一頁", "下一步", "繼續")
 
@@ -95,6 +106,10 @@ async def run(
         while True:
             questions = await parse_form(page, form_url if page_num == 1 else None)
 
+            if await check_record_email(page):
+                # 方框已直接勾好，不用再交給 AI
+                questions = [q for q in questions if not _is_record_email(q)]
+
             if not questions:
                 # 說明頁沒有題目，仍要繼續往下一頁
                 logger.warning(
@@ -117,15 +132,6 @@ async def run(
                 elif student_name and is_short_label and NAME_PATTERN.search(text):
                     q.auto_answer = student_name
                     logger.info("自動填入姓名：%s = %s", text, student_name)
-                elif (
-                    q.question_type == "checkbox"
-                    and q.grid_row is None
-                    and len(q.options) == 1
-                    and is_short_label
-                    and EMAIL_PATTERN.search(text)
-                ):
-                    q.auto_answer = q.options[0]
-                    logger.info("自動勾選記錄電子郵件：%s", q.options[0])
 
             answers, backend, stopped = solve_questions(
                 questions,
