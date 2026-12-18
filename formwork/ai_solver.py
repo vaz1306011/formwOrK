@@ -50,13 +50,15 @@ class SolveError(Exception):
 
 # 失敗原因
 UNAVAILABLE = "unavailable"  # 後端無法使用（例如找不到 claude 指令）
-QUOTA = "quota"  # 用量上限／速率限制，重試後仍失敗
+QUOTA = "quota"  # 速率限制，重試後仍失敗；過一陣子可能恢復
+EXHAUSTED = "exhausted"  # 每日額度或訂閱用量用完，短時間內不會恢復
 TIMEOUT = "timeout"
 TOO_LARGE = "too_large"  # 請求太大
 BLOCKED = "blocked"  # 被安全過濾擋下
 OTHER = "other"
 
-BACKEND_DOWN = (UNAVAILABLE, QUOTA)  # 後端整個不能用，剩下的題目直接留空
+BACKEND_DOWN = (UNAVAILABLE, QUOTA, EXHAUSTED)  # 後端整個不能用，本頁剩下的題目直接留空
+LASTING_DOWN = (UNAVAILABLE, EXHAUSTED)  # 短時間內不會恢復，後面幾頁也不再請求
 MAX_FAILURE_STREAK = 2  # 單題連續逾時／其他錯誤達此次數視為後端出問題
 MAX_TIMEOUT_STREAK = 3  # 含批次在內連續逾時達此次數視為後端卡住
 
@@ -223,7 +225,7 @@ def solve_questions(
     answers = [results[id(q)] if a is PENDING else a for q, a in zip(questions, answers)]
 
     # 只有後端整個不能用的狀態帶到下一頁；連續逾時等可能只是暫時的
-    return answers, backend, stopped if stopped in BACKEND_DOWN else None
+    return answers, backend, stopped if stopped in LASTING_DOWN else None
 
 
 def _solve(
@@ -236,6 +238,7 @@ def _solve(
     contents = [{"parts": parts}]
 
     error = SolveError(OTHER)
+    errors: list[SolveError] = []  # 各模型最後的錯誤
     for model in models:
         for attempt in range(3):
             try:
@@ -255,6 +258,11 @@ def _solve(
                 break
             except APIError as e:
                 if e.code == 429:
+                    if "perday" in str(e).lower():
+                        # 每日額度用完，等幾十秒也不會恢復，直接換下一個模型
+                        logger.error("%s 今日額度已用完", model)
+                        error = SolveError(EXHAUSTED, str(e))
+                        break
                     error = SolveError(QUOTA, str(e))
                     if attempt < 2:
                         wait = 35 * (attempt + 1)
@@ -272,7 +280,10 @@ def _solve(
                 logger.error("%s 失敗: %s", model, e)
                 error = SolveError(_classify_error(None, str(e)), str(e))
                 break
-    raise error
+        errors.append(error)
+    # 所有模型的每日額度都用完才算短時間內不會恢復
+    others = [e for e in errors if e.kind != EXHAUSTED]
+    raise others[-1] if others else error
 
 
 def _gemini_block_reason(response) -> str | None:
@@ -395,9 +406,10 @@ def _solve_claude(
                 logger.warning("可能達到用量上限，等待 %d 秒後重試...", wait)
                 time.sleep(wait)
                 continue
-            raise SolveError(QUOTA, err)
+            # 等了 3 分鐘仍在上限，多半是訂閱用量用完，要幾小時才恢復
+            raise SolveError(EXHAUSTED, err)
         raise SolveError(kind, err)
-    raise SolveError(QUOTA, "重試後仍達到用量上限")
+    raise SolveError(EXHAUSTED, "重試後仍達到用量上限")
 
 
 def _claude_env() -> dict[str, str]:
