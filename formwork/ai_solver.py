@@ -40,6 +40,26 @@ class ClaudeAuthError(Exception):
     """claude 因未登入或登入失效而無法作答"""
 
 
+class SolveError(Exception):
+    """作答請求失敗，kind 表示原因，供呼叫端決定怎麼處理"""
+
+    def __init__(self, kind: str, detail: str = ""):
+        super().__init__(f"{kind}: {detail}" if detail else kind)
+        self.kind = kind
+
+
+# 失敗原因
+UNAVAILABLE = "unavailable"  # 後端無法使用（例如找不到 claude 指令）
+QUOTA = "quota"  # 用量上限／速率限制，重試後仍失敗
+TIMEOUT = "timeout"
+TOO_LARGE = "too_large"  # 請求太大
+BLOCKED = "blocked"  # 被安全過濾擋下
+OTHER = "other"
+
+BACKEND_DOWN = (UNAVAILABLE, QUOTA)  # 後端整個不能用，剩下的題目直接留空
+MAX_FAILURE_STREAK = 2  # 連續逾時／其他錯誤達此次數視為後端出問題
+
+
 def solve_questions(
     questions: list[Question],
     gemini_key: str | None = None,
@@ -79,8 +99,8 @@ def solve_questions(
             answers.append(PENDING)
             pending.append(q)
 
-    def ask(prompt: str, images: list[str], timeout: int = CLAUDE_TIMEOUT) -> str | None:
-        """依目前後端送出一次請求；Claude 登入失效時改選後端後重試"""
+    def ask(prompt: str, images: list[str], timeout: int = CLAUDE_TIMEOUT) -> str:
+        """依目前後端送出一次請求；失敗時拋出 SolveError，Claude 登入失效時改選後端後重試"""
         nonlocal backend, client
         while True:
             if backend == "claude":
@@ -98,10 +118,12 @@ def solve_questions(
     for q in pending:
         counts[q.number] = counts.get(q.number, 0) + 1
     batchable = [q for q in pending if counts[q.number] == 1]
-    chunks = [batchable[i : i + BATCH_SIZE] for i in range(0, len(batchable), BATCH_SIZE)]
-    chunks += [[q] for q in pending if counts[q.number] > 1]
+    groups = [batchable[i : i + BATCH_SIZE] for i in range(0, len(batchable), BATCH_SIZE)]
+    groups += [[q] for q in pending if counts[q.number] > 1]
 
     results: dict[int, str | None] = {}
+    stopped: str | None = None  # 後端無法使用的原因；設定後剩下的題目都留空
+    failure_streak = 0
 
     def record(q: Question, answer: str | None) -> None:
         results[id(q)] = answer
@@ -112,27 +134,74 @@ def solve_questions(
             answer[:60] if answer else "（無法作答）",
         )
 
+    def note_failure(kind: str) -> None:
+        """記錄失敗；後端不能用或連續失敗太多次就停止作答"""
+        nonlocal stopped, failure_streak
+        if kind in BACKEND_DOWN:
+            stopped = kind
+        elif kind in (TIMEOUT, OTHER):
+            failure_streak += 1
+            if failure_streak >= MAX_FAILURE_STREAK:
+                stopped = kind
+        if stopped:
+            logger.error("後端無法作答（%s），剩下的題目留空", stopped)
+
+    def solve_single(q: Question) -> None:
+        nonlocal failure_streak
+        if stopped:
+            record(q, None)
+            return
+        try:
+            answer = ask(_build_prompt(q), [q.image_base64] if q.image_base64 else [])
+        except SolveError as e:
+            note_failure(e.kind)
+            record(q, None)
+            return
+        failure_streak = 0
+        record(q, answer)
+
+    def solve_group(qs: list[Question]) -> None:
+        nonlocal failure_streak
+        if stopped:
+            for q in qs:
+                record(q, None)
+            return
+        if len(qs) == 1:
+            solve_single(qs[0])
+            return
+        prompt, images = _build_batch_prompt(qs)
+        logger.info("一次詢問 %d 題...", len(qs))
+        try:
+            reply = ask(prompt, images, CLAUDE_BATCH_TIMEOUT)
+        except SolveError as e:
+            note_failure(e.kind)
+            if stopped:
+                for q in qs:
+                    record(q, None)
+            elif e.kind in (TIMEOUT, TOO_LARGE):
+                # 可能是一次帶太多題，拆成兩半再問
+                logger.warning("批次請求失敗（%s），拆成兩半重問", e.kind)
+                half = (len(qs) + 1) // 2
+                solve_group(qs[:half])
+                solve_group(qs[half:])
+            else:
+                # 被擋下多半只是其中一題的內容；其他錯誤則單題試試看
+                logger.warning("批次請求失敗（%s），改為單題作答", e.kind)
+                for q in qs:
+                    solve_single(q)
+            return
+        failure_streak = 0
+        parsed = _parse_batch_answers(reply, qs)
+        for q in qs:
+            if id(q) in parsed:
+                record(q, parsed[id(q)])
+            else:
+                logger.warning("題目 %d 沒有取得批次答案，單題重問", q.number)
+                solve_single(q)
+
     try:
-        for chunk in chunks:
-            parsed: dict[int, str] = {}
-            if len(chunk) > 1:
-                prompt, images = _build_batch_prompt(chunk)
-                logger.info("一次詢問 %d 題...", len(chunk))
-                reply = ask(prompt, images, CLAUDE_BATCH_TIMEOUT)
-                if reply is None:
-                    # 請求本身失敗時單題重問多半也會失敗，整批留空
-                    logger.warning("批次請求失敗，這 %d 題留空", len(chunk))
-                    for q in chunk:
-                        record(q, None)
-                    continue
-                parsed = _parse_batch_answers(reply, chunk)
-            for q in chunk:
-                answer = parsed.get(id(q))
-                if answer is None:
-                    if len(chunk) > 1:
-                        logger.warning("題目 %d 沒有取得批次答案，單題重問", q.number)
-                    answer = ask(_build_prompt(q), [q.image_base64] if q.image_base64 else [])
-                record(q, answer)
+        for group in groups:
+            solve_group(group)
     except KeyboardInterrupt:
         logger.warning("使用者中斷，停止作答")
         raise
@@ -144,46 +213,90 @@ def solve_questions(
 
 def _solve(
     client: genai.Client, prompt: str, images: list[str], models: list[str]
-) -> str | None:
+) -> str:
+    """以 Gemini 作答；依序嘗試各模型，全部失敗時拋出最後一個模型的 SolveError"""
     parts: list[dict] = [{"text": prompt}]
     for image in images:
         parts.append({"inline_data": {"mime_type": "image/png", "data": image}})
     contents = [{"parts": parts}]
 
+    error = SolveError(OTHER)
     for model in models:
         for attempt in range(3):
             try:
                 response = client.models.generate_content(
                     model=model, contents=contents
                 )
-                if response.text is None:
+                text = (response.text or "").strip()
+                if text:
+                    return text
+                blocked = _gemini_block_reason(response)
+                if blocked:
+                    logger.error("%s 拒絕作答（%s）", model, blocked)
+                    error = SolveError(BLOCKED, blocked)
+                else:
                     logger.error("%s 回傳空白內容", model)
-                    break
-                return response.text.strip() or None
+                    error = SolveError(OTHER, "空白內容")
+                break
             except APIError as e:
                 if e.code == 429:
-                    wait = 35 * (attempt + 1)
-                    logger.warning("%s 速率限制，等待 %d 秒後重試...", model, wait)
-                    time.sleep(wait)
+                    error = SolveError(QUOTA, str(e))
+                    if attempt < 2:
+                        wait = 35 * (attempt + 1)
+                        logger.warning("%s 速率限制，等待 %d 秒後重試...", model, wait)
+                        time.sleep(wait)
+                        continue
+                    logger.error("%s 速率限制，重試後仍失敗", model)
                 else:
                     logger.error("%s 失敗: %s", model, e)
-                    break
+                    error = SolveError(_classify_error(e.code, str(e)), str(e))
+                break
             except KeyboardInterrupt:
                 raise
             except Exception as e:
                 logger.error("%s 失敗: %s", model, e)
+                error = SolveError(_classify_error(None, str(e)), str(e))
                 break
+    raise error
+
+
+def _gemini_block_reason(response) -> str | None:
+    """回應被安全過濾擋下時回傳原因"""
+    feedback = getattr(response, "prompt_feedback", None)
+    if feedback and getattr(feedback, "block_reason", None):
+        return str(feedback.block_reason)
+    for candidate in getattr(response, "candidates", None) or []:
+        reason = str(getattr(candidate, "finish_reason", "") or "")
+        if any(k in reason for k in ("SAFETY", "PROHIBITED", "BLOCKLIST", "SPII", "RECITATION")):
+            return reason
     return None
+
+
+def _classify_error(code: int | None, message: str) -> str:
+    """依狀態碼與錯誤訊息判斷失敗原因"""
+    lowered = message.lower()
+    if code == 429:
+        return QUOTA
+    if code == 413 or any(
+        k in lowered for k in ("too large", "too long", "exceeds", "payload size")
+    ):
+        return TOO_LARGE
+    if code in (408, 504) or "timed out" in lowered or "timeout" in lowered:
+        return TIMEOUT
+    return OTHER
 
 
 def _solve_claude(
     prompt: str, images: list[str], model: str, timeout: int = CLAUDE_TIMEOUT
-) -> str | None:
-    """透過本機 Claude Code CLI（使用訂閱登入）作答，圖片以 base64 直接送入。"""
+) -> str:
+    """透過本機 Claude Code CLI（使用訂閱登入）作答，圖片以 base64 直接送入。
+
+    失敗時拋出 SolveError；未登入時拋出 ClaudeAuthError。
+    """
     exe = shutil.which("claude")
     if not exe:
         logger.error("找不到 claude 指令，請先安裝並登入 Claude Code")
-        return None
+        raise SolveError(UNAVAILABLE, "找不到 claude 指令")
 
     content: list[dict] = [{"type": "text", "text": prompt}]
     for image in images:
@@ -230,13 +343,14 @@ def _solve_claude(
                 env=env,
             )
         except subprocess.TimeoutExpired:
+            # 不在這裡重試：由呼叫端決定拆小重問或放棄
             logger.error("claude 逾時 (%d 秒)", timeout)
-            continue
+            raise SolveError(TIMEOUT, f"{timeout} 秒") from None
         except KeyboardInterrupt:
             raise
         except Exception as e:
             logger.error("claude 執行失敗: %s", e)
-            break
+            raise SolveError(OTHER, str(e)) from None
 
         # 失敗時錯誤訊息通常也在 stdout 最後的 result 事件裡，先解析再判斷
         result = _parse_claude_result(proc.stdout)
@@ -257,13 +371,18 @@ def _solve_claude(
         limited = str(result.get("api_error_status")) == "429" or (
             proc.returncode != 0 and "limit" in err.lower()
         )
-        if limited and attempt < 2:
-            wait = 60 * (attempt + 1)
-            logger.warning("可能達到用量上限，等待 %d 秒後重試...", wait)
-            time.sleep(wait)
-            continue
-        break
-    return None
+        if limited:
+            if attempt < 2:
+                wait = 60 * (attempt + 1)
+                logger.warning("可能達到用量上限，等待 %d 秒後重試...", wait)
+                time.sleep(wait)
+                continue
+            raise SolveError(QUOTA, err)
+        status = result.get("api_error_status")
+        raise SolveError(
+            _classify_error(int(status) if str(status).isdigit() else None, err), err
+        )
+    raise SolveError(QUOTA, "重試後仍達到用量上限")
 
 
 def _claude_env() -> dict[str, str]:
