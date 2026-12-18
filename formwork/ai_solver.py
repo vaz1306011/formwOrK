@@ -57,7 +57,8 @@ BLOCKED = "blocked"  # 被安全過濾擋下
 OTHER = "other"
 
 BACKEND_DOWN = (UNAVAILABLE, QUOTA)  # 後端整個不能用，剩下的題目直接留空
-MAX_FAILURE_STREAK = 2  # 連續逾時／其他錯誤達此次數視為後端出問題
+MAX_FAILURE_STREAK = 2  # 單題連續逾時／其他錯誤達此次數視為後端出問題
+MAX_TIMEOUT_STREAK = 3  # 含批次在內連續逾時達此次數視為後端卡住
 
 
 def solve_questions(
@@ -128,6 +129,7 @@ def solve_questions(
     if stopped:
         logger.error("後端無法作答（%s），本頁題目留空", stopped)
     failure_streak = 0
+    timeout_streak = 0  # 批次逾時會拆小重問，不算進 failure_streak，另外計數避免一直拆下去
 
     def record(q: Question, answer: str | None) -> None:
         results[id(q)] = answer
@@ -138,20 +140,29 @@ def solve_questions(
             answer[:60] if answer else "（無法作答）",
         )
 
-    def note_failure(kind: str) -> None:
+    def note_failure(kind: str, batch: bool = False) -> None:
         """記錄失敗；後端不能用或連續失敗太多次就停止作答"""
-        nonlocal stopped, failure_streak
+        nonlocal stopped, failure_streak, timeout_streak
+        if kind == TIMEOUT:
+            timeout_streak += 1
+            if timeout_streak >= MAX_TIMEOUT_STREAK:
+                stopped = kind
         if kind in BACKEND_DOWN:
             stopped = kind
-        elif kind in (TIMEOUT, OTHER):
+        elif kind == OTHER or (kind == TIMEOUT and not batch):
+            # 批次逾時多半是一次帶太多題，拆小重問即可，只算進 timeout_streak
             failure_streak += 1
             if failure_streak >= MAX_FAILURE_STREAK:
                 stopped = kind
         if stopped:
             logger.error("後端無法作答（%s），剩下的題目留空", stopped)
 
+    def succeeded() -> None:
+        nonlocal failure_streak, timeout_streak
+        failure_streak = 0
+        timeout_streak = 0
+
     def solve_single(q: Question) -> None:
-        nonlocal failure_streak
         if stopped:
             record(q, None)
             return
@@ -161,11 +172,10 @@ def solve_questions(
             note_failure(e.kind)
             record(q, None)
             return
-        failure_streak = 0
+        succeeded()
         record(q, answer)
 
     def solve_group(qs: list[Question]) -> None:
-        nonlocal failure_streak
         if stopped:
             for q in qs:
                 record(q, None)
@@ -178,9 +188,7 @@ def solve_questions(
         try:
             reply = ask(prompt, images, CLAUDE_BATCH_TIMEOUT)
         except SolveError as e:
-            # 批次逾時多半是一次帶太多題，拆小重問即可，不算後端出問題
-            if e.kind != TIMEOUT:
-                note_failure(e.kind)
+            note_failure(e.kind, batch=True)
             if stopped:
                 for q in qs:
                     record(q, None)
@@ -196,7 +204,7 @@ def solve_questions(
                 for q in qs:
                     solve_single(q)
             return
-        failure_streak = 0
+        succeeded()
         parsed = _parse_batch_answers(reply, qs)
         for q in qs:
             if id(q) in parsed:
