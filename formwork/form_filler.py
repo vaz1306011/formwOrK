@@ -239,13 +239,42 @@ async def _fill_dropdown(page: Page, block, answer: str) -> bool:
     idx = _find_option(texts, answer)
     if idx is None:
         await page.keyboard.press("Escape")
+        await _wait_popup_closed(page, listbox)
         return False
-    await options[idx].click(force=True)
-    await page.wait_for_timeout(500)  # 等選單收合，避免影響下一題
+    target = options[idx]
+    target_value = await target.get_attribute("data-value")
+    await target.click(force=True)
+    # 後面的 force 點擊不檢查遮擋，選單沒收合會點到選單裡的選項，一定要等它關掉
+    await _wait_popup_closed(page, listbox)
+    for _ in range(20):
+        if await _dropdown_selected(listbox, target, target_value, texts[idx]):
+            return True
+        await asyncio.sleep(0.1)
+    return False
+
+
+async def _dropdown_selected(listbox, target, target_value: str | None, text: str) -> bool:
+    """確認下拉選單目前選中的是目標選項"""
     selected = await listbox.query_selector('[role="option"][aria-selected="true"]')
-    if selected and ((await selected.text_content()) or "").strip() == texts[idx]:
-        return True
-    return await _wait_attr(options[idx], "aria-selected", True)
+    if selected:
+        value = await selected.get_attribute("data-value")
+        if target_value and value is not None:
+            if value == target_value:
+                return True
+        elif (await selected.inner_text()).strip() == text:
+            return True
+    return await target.get_attribute("aria-selected") == "true"
+
+
+async def _wait_popup_closed(page: Page, listbox) -> None:
+    """等展開的下拉選單收合；收不起來就按 Escape 再等一次"""
+    for attempt in range(2):
+        if await _wait_attr(listbox, "aria-expanded", False):
+            await asyncio.sleep(0.3)  # 等收合動畫結束
+            return
+        if attempt == 0:
+            await page.keyboard.press("Escape")
+    logger.warning("下拉選單沒有收合")
 
 
 async def _fill_text(block, q_type: str, answer: str) -> bool:
