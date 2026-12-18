@@ -92,29 +92,46 @@ def solve_questions(
                     client = genai.Client(api_key=gemini_key)
                 return _solve(client, prompt, images, gemini_models)
 
+    # 格子題各列共用題號，批次回覆無法對應，直接單題作答
+    counts: dict[int, int] = {}
+    for q in pending:
+        counts[q.number] = counts.get(q.number, 0) + 1
+    batchable = [q for q in pending if counts[q.number] == 1]
+    chunks = [batchable[i : i + BATCH_SIZE] for i in range(0, len(batchable), BATCH_SIZE)]
+    chunks += [[q] for q in pending if counts[q.number] > 1]
+
     results: dict[int, str | None] = {}
+
+    def record(q: Question, answer: str | None) -> None:
+        results[id(q)] = answer
+        logger.info(
+            "題目 %d: %s... → %s\n----------",
+            q.number,
+            q.text[:40],
+            answer[:60] if answer else "（無法作答）",
+        )
+
     try:
-        for start in range(0, len(pending), BATCH_SIZE):
-            chunk = pending[start : start + BATCH_SIZE]
+        for chunk in chunks:
+            parsed: dict[int, str] = {}
             if len(chunk) > 1:
                 prompt, images = _build_batch_prompt(chunk)
                 logger.info("一次詢問 %d 題...", len(chunk))
-                parsed = _parse_batch_answers(ask(prompt, images), chunk)
-            else:
-                parsed = {}
+                reply = ask(prompt, images)
+                if reply is None:
+                    # 請求本身失敗時單題重問多半也會失敗，整批留空
+                    logger.warning("批次請求失敗，這 %d 題留空", len(chunk))
+                    for q in chunk:
+                        record(q, None)
+                    continue
+                parsed = _parse_batch_answers(reply, chunk)
             for q in chunk:
                 answer = parsed.get(id(q))
                 if answer is None:
                     if len(chunk) > 1:
                         logger.warning("題目 %d 沒有取得批次答案，單題重問", q.number)
                     answer = ask(_build_prompt(q), [q.image_base64] if q.image_base64 else [])
-                results[id(q)] = answer
-                logger.info(
-                    "題目 %d: %s... → %s\n----------",
-                    q.number,
-                    q.text[:40],
-                    answer[:60] if answer else "（無法作答）",
-                )
+                record(q, answer)
     except KeyboardInterrupt:
         logger.warning("使用者中斷，停止作答")
         raise
@@ -338,6 +355,7 @@ def _build_batch_prompt(qs: list[Question]) -> tuple[str, list[str]]:
     """把多題合成一個請求，回傳 (提示文字, 依序附上的圖片)"""
     blocks: list[str] = []
     images: list[str] = []
+    image_index: dict[str, int] = {}  # 同段落的題目共用圖片，只附一次
     for q in qs:
         lines = [f"【問題 {q.number}】"]
         if q.context:
@@ -353,8 +371,10 @@ def _build_batch_prompt(qs: list[Question]) -> tuple[str, list[str]]:
             lines.append("選択可能なラベル（この中から選ぶこと）：")
             lines.extend(f"  {opt}" for opt in q.options)
         if q.image_base64:
-            images.append(q.image_base64)
-            lines.append(f"（この問題の画像は添付画像の {len(images)} 番目）")
+            if q.image_base64 not in image_index:
+                images.append(q.image_base64)
+                image_index[q.image_base64] = len(images)
+            lines.append(f"（この問題の画像は添付画像の {image_index[q.image_base64]} 番目）")
         blocks.append("\n".join(lines))
 
     prompt = (
@@ -387,14 +407,9 @@ def _parse_batch_answers(text: str | None, qs: list[Question]) -> dict[int, str]
         return {}
     if not isinstance(data, dict):
         return {}
-    # 同一頁題號不會重複；若重複（例如格子題）無法對應，交給單題重問
-    counts: dict[int, int] = {}
-    for q in qs:
-        counts[q.number] = counts.get(q.number, 0) + 1
+    # 呼叫端只批次送出題號不重複的題目
     parsed: dict[int, str] = {}
     for q in qs:
-        if counts[q.number] > 1:
-            continue
         value = data.get(str(q.number))
         if isinstance(value, list):
             value = ",".join(str(v) for v in value)
